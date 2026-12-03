@@ -5,7 +5,7 @@ use std::sync::Arc;
 use roadsense_application::ports::HealthCheck;
 
 use roadsense_application::use_cases::{
-    AcceptUpload, ComputeMetrics, DemoteStaleHotspots, LookupRouteHotspots, ProcessEvents, RegisterDevice,
+    AcceptUpload, ComputeMetrics, DemoteStaleHotspots, LookupRouteHotspots, RegisterDevice,
 };
 
 /// Shared by every request. Cheap to clone (everything is behind an Arc).
@@ -14,7 +14,6 @@ pub struct AppState {
     pub register_device: Arc<RegisterDevice>,
     pub lookup_route_hotspots: Arc<LookupRouteHotspots>,
     pub accept_upload: Arc<AcceptUpload>,
-    pub process_events: Arc<ProcessEvents>,
     pub compute_metrics: Arc<ComputeMetrics>,
     pub demote_stale_hotspots: Arc<DemoteStaleHotspots>,
     pub health: Arc<dyn HealthCheck>,

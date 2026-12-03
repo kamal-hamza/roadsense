@@ -17,6 +17,7 @@ use roadsense_domain::lookup::RouteLookup;
 use roadsense_domain::rules::{Consensus, FeedbackReview, HotspotMatch};
 use roadsense_infrastructure::memory::MemoryStore;
 use roadsense_infrastructure::rate_limiter::FixedWindowRateLimiter;
+use tokio::sync::Mutex;
 
 use crate::state::AppState;
 
@@ -72,19 +73,20 @@ pub fn build_state(storage: Storage, admin_token: Option<String>) -> AppState {
             devices: storage.devices.clone(),
             events: storage.events.clone(),
             rate_limiter: Arc::new(FixedWindowRateLimiter::default()),
+            process: Arc::new(ProcessEvents {
+                hotspots: storage.hotspots.clone(),
+                events: storage.events.clone(),
+                roads: storage.roads,
+                clock: clock.clone(),
+                plausibility: Plausibility::default(),
+                matching: HotspotMatch::default(),
+                consensus,
+                classifier: Classifier::default(),
+                review: FeedbackReview::default(),
+                curves: CurveEvidence::default(),
+                one_batch_at_a_time: Mutex::default(),
+            }),
             clock: clock.clone(),
-        }),
-        process_events: Arc::new(ProcessEvents {
-            hotspots: storage.hotspots.clone(),
-            events: storage.events.clone(),
-            roads: storage.roads,
-            clock: clock.clone(),
-            plausibility: Plausibility::default(),
-            matching: HotspotMatch::default(),
-            consensus,
-            classifier: Classifier::default(),
-            review: FeedbackReview::default(),
-            curves: CurveEvidence::default(),
         }),
         compute_metrics: Arc::new(ComputeMetrics {
             events: storage.events,

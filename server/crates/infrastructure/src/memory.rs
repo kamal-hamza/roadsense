@@ -199,12 +199,19 @@ impl EventRepository for MemoryStore {
     }
 
     async fn store_event(&self, device: Uuid, event: &Event) -> StoreResult<()> {
-        self.state().events.push((device, event.clone()));
+        let mut state = self.state();
+        // Once per id, like the database's ON CONFLICT DO NOTHING: a retried upload is processed again.
+        if !state.events.iter().any(|(_, stored)| stored.id == event.id) {
+            state.events.push((device, event.clone()));
+        }
         Ok(())
     }
 
     async fn store_counters(&self, device: Uuid, counters: &UsageCounters) -> StoreResult<()> {
-        self.state().counters.push((device, *counters));
+        let mut state = self.state();
+        if !state.counters.iter().any(|(_, stored)| stored.id == counters.id) {
+            state.counters.push((device, *counters));
+        }
         Ok(())
     }
 

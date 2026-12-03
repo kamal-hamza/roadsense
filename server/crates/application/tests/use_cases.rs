@@ -186,7 +186,11 @@ impl EventRepository for Events {
         Ok(ids.iter().copied().filter(|id| seen.insert(*id)).collect())
     }
     async fn store_event(&self, device: Uuid, event: &Event) -> StoreResult<()> {
-        self.stored.lock().unwrap().push((device, event.clone()));
+        let mut stored = self.stored.lock().unwrap();
+        // Once per id, like the real stores.
+        if !stored.iter().any(|(_, kept)| kept.id == event.id) {
+            stored.push((device, event.clone()));
+        }
         Ok(())
     }
     async fn store_counters(&self, _: Uuid, counters: &UsageCounters) -> StoreResult<()> {
@@ -241,6 +245,7 @@ fn process_events(hotspots: Arc<Hotspots>, events: Arc<Events>, roads: Vec<RoadW
         classifier: Classifier::default(),
         review: FeedbackReview::default(),
         curves: CurveEvidence::default(),
+        one_batch_at_a_time: tokio::sync::Mutex::default(),
     }
 }
 
@@ -494,37 +499,57 @@ async fn lookup_rejects_unknown_devices_and_broken_routes() {
     );
 }
 
+fn accept_upload(devices: Arc<Devices>, events: Arc<Events>, hotspots: Arc<Hotspots>, allowed: bool) -> AcceptUpload {
+    AcceptUpload {
+        devices,
+        events: events.clone(),
+        rate_limiter: Arc::new(Limiter(allowed)),
+        process: Arc::new(process_events(hotspots, events, vec![])),
+        clock: Arc::new(FixedClock(now())),
+    }
+}
+
 #[tokio::test]
-async fn uploads_check_the_device_duplicates_and_rate_limit() {
+async fn uploads_check_the_device_and_answer_retries() {
     let devices = Arc::new(Devices::default());
     let device = Uuid::new_v4();
     devices.register(device, now()).await.unwrap();
     let events = Arc::new(Events::default());
-    let accept = |allowed: bool| AcceptUpload {
-        devices: devices.clone(),
-        events: events.clone(),
-        rate_limiter: Arc::new(Limiter(allowed)),
-        clock: Arc::new(FixedClock(now())),
-    };
+    let hotspots = Arc::new(Hotspots::default());
+    let accept = accept_upload(devices, events.clone(), hotspots, true);
     let batch = vec![hard_brake_at(500.0)];
 
-    let unknown = accept(true)
-        .execute(Uuid::new_v4(), Upload::Events(batch.clone()))
-        .await;
-    let first = accept(true).execute(device, Upload::Events(batch.clone())).await;
-    let again = accept(false).execute(device, Upload::Events(batch)).await;
-    let limited = accept(false)
-        .execute(device, Upload::Events(vec![hard_brake_at(900.0)]))
-        .await;
+    let unknown = accept.execute(Uuid::new_v4(), Upload::Events(batch.clone())).await;
+    let first = accept.execute(device, Upload::Events(batch.clone())).await;
+    let again = accept.execute(device, Upload::Events(batch)).await;
 
     assert_eq!(unknown, Err(UploadError::UnknownDevice));
-    assert!(matches!(first, Ok(UploadOutcome::Accepted(events)) if events.len() == 1));
-    assert_eq!(
-        again,
-        Ok(UploadOutcome::AlreadyReceived),
-        "a retry is answered even when rate limited"
-    );
+    assert!(matches!(first, Ok(UploadOutcome::Accepted(report)) if report.votes == 1));
+    assert_eq!(again, Ok(UploadOutcome::AlreadyReceived));
+    assert_eq!(events.stored.lock().unwrap().len(), 1, "a retry isn't stored twice");
+}
+
+#[tokio::test]
+async fn a_rate_limited_batch_is_processed_when_sent_again() {
+    let devices = Arc::new(Devices::default());
+    let device = Uuid::new_v4();
+    devices.register(device, now()).await.unwrap();
+    let events = Arc::new(Events::default());
+    let hotspots = Arc::new(Hotspots::default());
+    let batch = vec![hard_brake_at(900.0)];
+
+    let limited = accept_upload(devices.clone(), events.clone(), hotspots.clone(), false)
+        .execute(device, Upload::Events(batch.clone()))
+        .await;
+    let retried = accept_upload(devices, events, hotspots, true)
+        .execute(device, Upload::Events(batch))
+        .await;
+
     assert_eq!(limited, Err(UploadError::RateLimited));
+    assert!(
+        matches!(retried, Ok(UploadOutcome::Accepted(report)) if report.votes == 1),
+        "the 429 must not mark the batch as received: {retried:?}"
+    );
 }
 
 #[tokio::test]
@@ -533,12 +558,7 @@ async fn counters_are_stored_right_away() {
     let device = Uuid::new_v4();
     devices.register(device, now()).await.unwrap();
     let events = Arc::new(Events::default());
-    let accept = AcceptUpload {
-        devices,
-        events: events.clone(),
-        rate_limiter: Arc::new(Limiter(true)),
-        clock: Arc::new(FixedClock(now())),
-    };
+    let accept = accept_upload(devices, events.clone(), Arc::new(Hotspots::default()), true);
     let counters = UsageCounters {
         id: Uuid::new_v4(),
         hour: now(),
@@ -550,7 +570,7 @@ async fn counters_are_stored_right_away() {
 
     let outcome = accept.execute(device, Upload::Counters(counters)).await;
 
-    assert_eq!(outcome, Ok(UploadOutcome::Accepted(vec![])));
+    assert_eq!(outcome, Ok(UploadOutcome::Accepted(ProcessReport::default())));
     assert_eq!(events.counters.lock().unwrap().len(), 1);
 }
 

@@ -5,6 +5,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::ports::{Clock, DeviceRepository, EventRepository, RateLimiter, StoreError};
+use crate::use_cases::{ProcessEvents, ProcessReport};
 
 /// What the app sent: events, or only counts when data sharing is off.
 #[derive(Debug, Clone, PartialEq)]
@@ -13,12 +14,12 @@ pub enum Upload {
     Counters(UsageCounters),
 }
 
-/// The reply the app gets right away; event processing happens after it.
+/// How an upload went. Either way the app can drop the batch.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UploadOutcome {
-    /// New events to process in the background (may be empty for counters).
-    Accepted(Vec<Event>),
-    /// Every event was received before; nothing to do.
+    /// Stored and processed (the report is empty for counters).
+    Accepted(ProcessReport),
+    /// Every id was received before; this was a retry.
     AlreadyReceived,
 }
 
@@ -32,11 +33,12 @@ pub enum UploadError {
     Store(#[from] StoreError),
 }
 
-/// The checks before replying to an upload (activity diagram 7, top): device, duplicates, rate limit.
+/// Checks an upload, then stores and processes it (activity diagram 7).
 pub struct AcceptUpload {
     pub devices: Arc<dyn DeviceRepository>,
     pub events: Arc<dyn EventRepository>,
     pub rate_limiter: Arc<dyn RateLimiter>,
+    pub process: Arc<ProcessEvents>,
     pub clock: Arc<dyn Clock>,
 }
 
@@ -46,24 +48,26 @@ impl AcceptUpload {
         if !self.devices.exists(device).await? {
             return Err(UploadError::UnknownDevice);
         }
-        // Duplicates are checked before the rate limit, so a retry of something already received never gets a 429.
-        let ids: Vec<Uuid> = match &upload {
-            Upload::Events(events) => events.iter().map(|event| event.id).collect(),
-            Upload::Counters(counters) => vec![counters.id],
-        };
-        if !ids.is_empty() && self.events.claim_new(&ids, now).await?.is_empty() {
-            return Ok(UploadOutcome::AlreadyReceived);
-        }
+        // A rejected batch stays queued on the phone, so a 429 here only delays it.
         if !self.rate_limiter.allow(device, now) {
             return Err(UploadError::RateLimited);
         }
         self.devices.record_activity(device, now).await?;
-        match upload {
+        let (ids, report) = match upload {
             Upload::Counters(counters) => {
                 self.events.store_counters(device, &counters).await?;
-                Ok(UploadOutcome::Accepted(Vec::new()))
+                (vec![counters.id], ProcessReport::default())
             }
-            Upload::Events(events) => Ok(UploadOutcome::Accepted(events)),
+            Upload::Events(events) => {
+                let ids: Vec<Uuid> = events.iter().map(|event| event.id).collect();
+                (ids, self.process.execute(device, events).await?)
+            }
+        };
+        // Ids are claimed only after the work is done, so a failure above leaves the whole batch to be retried.
+        // Processing a retry again is harmless: events and votes are stored once per id and per device.
+        if !ids.is_empty() && self.events.claim_new(&ids, now).await?.is_empty() {
+            return Ok(UploadOutcome::AlreadyReceived);
         }
+        Ok(UploadOutcome::Accepted(report))
     }
 }
