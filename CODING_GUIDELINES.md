@@ -62,9 +62,10 @@ packages][local-packages] for modularity. We use that to give every layer its ow
 | **Presentation** | `.../Sources/Presentation` | `RoadSense.Web` / UI project | SwiftUI views, `@Observable` view models, navigation, preview fakes | `Application`, `Domain`, `SensorCore`, `SensorRecording`, SwiftUI, Charts, MapKit |
 | **Composition root** | `RoadSense/App` (app target) | `Program.cs` / DI registration | `@main` app, `AppContainer` wiring concrete types | Everything |
 
-"Backend" here means the non-UI layers inside the app (Domain, Application,
-Infrastructure). "Frontend" is Presentation. If a separate server is added later,
-it gets its own folder and the same four layers.
+"Frontend" means the iOS app: all of RoadSenseKit, RoadSenseSensors, and the app
+target. "Backend" means the separate Rust server in `server/` (§1.8). Inside the app,
+Domain, Application, and Infrastructure are the *core layers*, and Presentation is
+the UI layer.
 
 ### 1.2 The dependency rule (MUST)
 
@@ -171,8 +172,8 @@ SensorDevice ──► SensorRecording ──► SensorCore ◄── DriveSimul
 | Module | Like | Contains | May import |
 |---|---|---|---|
 | **SensorCore** | Domain | `SensorReading` and samples, `VehicleFrameEstimator`, event detectors, `DetectionPipeline`, `TripStateMachine`, `TripOdometer`, `DrivingEvent` | `Foundation` only |
-| **SensorRecording** | Application | `SensorRecorder` (recording session service); ports `SensorSource`, `SensorLogStore` | `SensorCore`, `Foundation` |
-| **SensorDevice** | Infrastructure | `LiveSensorSource` (Core Motion + Core Location + background session), `ReplaySensorSource`, `SimulatedSensorSource`, `FileSensorLogStore` | Anything above, Apple sensor frameworks |
+| **SensorRecording** | Application | `SensorRecorder` (recording session service); ports `SensorSource`, `SensorLogStore`, `LocationServices` | `SensorCore`, `Foundation` |
+| **SensorDevice** | Infrastructure | `LiveSensorSource` (Core Motion + Core Location + background session), `ReplaySensorSource`, `SimulatedSensorSource`, `LiveLocationServices` / `SimulatedLocationServices`, `FileSensorLogStore` | Anything above, Apple sensor frameworks |
 | **DriveSimulation** | Test tooling | `SyntheticDrive`: physically consistent sensor data for any phone placement | `SensorCore` |
 
 Rules:
@@ -186,11 +187,42 @@ Rules:
   objects (`CMDeviceMotion`, `CLLocation`) inside SensorDevice's callbacks.
 - RoadSense-specific meaning is added in RoadSenseKit. `RecordTripUseCase` turns a
   `RecordingSummary` into a `Trip`.
+- **Anything that needs Core Location goes here**, including location permission
+  and one-off position lookups (`LocationServices`). RoadSenseKit can't import Core
+  Location, so it reaches these only through SensorRecording ports. MapKit is
+  allowed in Infrastructure and Presentation, but convert its types (`MKMapItem`,
+  `MKRoute`, `CLLocationCoordinate2D`) at the boundary.
 - New algorithm behavior **MUST** come with tests in `SensorCoreTests`, using
   `SyntheticDrive` (known physics, every `PhoneOrientation.testPlacements`) or
   replayed real logs.
 
 Design background (Apple APIs, thresholds, background limits): `docs/SENSORS.md`.
+
+### 1.8 The backend server (`server/`)
+
+The backend is a **Rust Cargo workspace** with one crate per layer, so Cargo
+enforces the dependency rule the same way SwiftPM modules do:
+
+| Crate | Like | Contains | May depend on |
+|---|---|---|---|
+| `domain` | Domain | Hotspots, votes, events, consensus / plausibility rules, hotspot classification | No I/O crates |
+| `application` | Application | Use cases, ports (traits) | `domain` |
+| `infrastructure` | Infrastructure | PostGIS repositories (`sqlx`), scheduler, rate limiter | `application`, `domain` |
+| `api` | Presentation + composition root | HTTP handlers (`axum`), wire DTOs, `main.rs` wiring | everything |
+
+Frontend / backend separation (**MUST**):
+
+- The app and the server **share no code and no types**. The versioned HTTP API
+  (`/v1/...`) is the only contract.
+- The app's Domain models only what the app does. Server rules (votes, the
+  5-driver threshold, candidate → active, merging nearby hotspots, plausibility
+  checks, hotspot-type classification) **MUST NOT** be reimplemented in Swift.
+- Wire-format DTOs live only in the app's `Infrastructure/Networking/` and in the
+  server's `api` crate. Domain types are never serialized straight onto the wire.
+- Trips never leave the phone. The app uploads only individual, privacy-trimmed
+  events (`PrivacyTrimmer`), with no trip id or route.
+- Server tooling follows the same rules: Rust comes from `mise.toml`, and commands
+  are `just` recipes (`just server-test`, ...).
 
 ---
 
@@ -447,8 +479,9 @@ From [Requesting authorization to use location services][location-auth] and
 - Handle every authorization state (`notDetermined`, `denied`, `restricted`,
   authorized) and changes while the app runs. A denied permission is a normal
   state with its own UI, not an error.
-- Permission and authorization logic lives in **Infrastructure** behind a port.
-  Presentation sees only a domain-level status.
+- Permission and authorization logic lives behind a port: in **Infrastructure**,
+  or in **SensorDevice** for location and motion (§1.7). Presentation sees only a
+  plain status such as `LocationAuthorization`.
 - Add `RoadSense/Resources/PrivacyInfo.xcprivacy` as soon as the app collects data
   or uses a *required reason API* (e.g. `UserDefaults`, file timestamps, system
   boot time). Keep it updated.
@@ -504,6 +537,7 @@ let lateral = speed * yawRate
 ## 10. Checklist before finishing
 
 - [ ] Code is in the right layer, and no new `Package.swift` dependency was added to work around a layering error.
+- [ ] Frontend and backend stay separate: no server rules in Swift, no shared types, and DTOs only at the networking edge (§1.8).
 - [ ] Domain and Application import only `Foundation` and pure modules. RoadSenseSensors doesn't import RoadSenseKit.
 - [ ] New infrastructure is behind a port and wired in `AppContainer` only.
 - [ ] `@Observable` + `@State`/`@Environment`/`@Bindable` used. No `ObservableObject`.
