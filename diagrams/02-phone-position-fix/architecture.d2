@@ -1,0 +1,38 @@
+...@../_style
+
+direction: right
+
+inputs: Phone sensors {
+  class: external
+  accel: Accelerometer
+  gyro: Gyroscope
+  gps: GPS speed + course
+}
+
+est: VehicleFrameEstimator {
+  class: existing
+  up: Up axis\n(low-pass gravity)
+  yaw: Yaw rate\n(gyro around up)
+  fwd: Forward axis\n(accel vs GPS speed change)
+  out: Car-frame accel\nforward / sideways / up
+  up -> yaw
+  up -> fwd
+  yaw -> out
+  fwd -> out
+}
+
+conf: Confidence on event\n(drop low before upload) {class: new}
+
+validate: Validation {
+  class: new
+  logs: Real logs per placement
+  replay: ReplaySensorSource
+  score: Axis error +\nsettle time
+  logs -> replay -> score
+}
+
+inputs.accel -> est.up
+inputs.gyro -> est.yaw
+inputs.gps -> est.fwd
+est.out -> conf
+validate.replay -> est: feeds

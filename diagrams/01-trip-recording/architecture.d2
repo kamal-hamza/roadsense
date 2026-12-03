@@ -1,0 +1,33 @@
+...@../_style
+
+direction: right
+
+ios: iOS {
+  class: external
+  activity: Core Motion activity
+  location: Core Location\n(significant change)
+}
+
+sensors: RoadSenseSensors {
+  watcher: DriveWatcher\n(SensorDevice) {class: new}
+  port: DriveSignalSource port\n(SensorRecording) {class: new}
+  fsm: TripStateMachine\n(SensorCore) {class: existing}
+  rec: SensorRecorder {class: existing}
+  watcher -> port: implements
+}
+
+app: RoadSenseKit {
+  auto: AutoTripUseCase\n(Application) {class: new}
+  store: TripLogStore\nTripRepository {class: existing}
+  upload: UploadPendingEvents {class: existing}
+  toggle: Settings toggle +\nAlways permission {class: new}
+}
+
+ios.activity -> sensors.watcher
+ios.location -> sensors.watcher
+sensors.port -> app.auto: signals
+app.auto -> sensors.fsm: idle / candidate / recording
+app.auto -> sensors.rec: start / stop
+app.auto -> app.store: save log + trip
+app.auto -> app.upload: after stop
+app.toggle -> app.auto: enable

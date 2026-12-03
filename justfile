@@ -20,12 +20,16 @@ xcodebuild := "xcodebuild -project " + project + " -scheme " + scheme + " -confi
 default:
     @just --list
 
+# Render every D2 diagram in diagrams/ to an SVG next to it
+diagrams:
+    find diagrams -name '*.d2' ! -name '_*' -print0 | xargs -0 -I{} sh -c 'd2 --pad 20 "$1" "${1%.d2}.svg"' _ {}
+
 # Open the project in Xcode
 open:
     open {{ project }}
 
-# Build the app for the iOS Simulator
-build:
+# Render the diagrams, then build the app for the iOS Simulator
+build: diagrams
     {{ xcodebuild }} -destination "{{ destination }}" build | xcbeautify
 
 # Run all tests (both packages + app) on the iOS Simulator
@@ -58,7 +62,7 @@ format:
     swiftlint lint --fix --quiet
 
 # Format, lint, and test (run before calling a change done)
-check: format lint test-sensors test server-format server-lint server-test
+check: format lint diagrams test-sensors test server-format server-lint server-test
 
 # --- Backend (server/) ---
 

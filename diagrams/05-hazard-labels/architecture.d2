@@ -1,0 +1,28 @@
+...@../_style
+
+direction: right
+
+inputs: Inputs {
+  mix: Event mix\n(per-kind shares) {class: new}
+  road: Road shape\n(OSM bend, ramp) {class: existing}
+  volume: Traffic volume\n(city counts / road class) {class: new}
+}
+
+labeler: HazardLabeler (domain) {
+  class: new
+  rate: Events per pass
+  rules: Label rules table
+  rate -> rules: above threshold
+}
+
+out: Hotspot {
+  kind: Label\ntight curve / merge / stops /\nswerving / bad road / mixed {class: new}
+  reason: Reason\n"72% turns, 40 m bend, 9 drivers" {class: new}
+}
+
+inputs.mix -> labeler.rules
+inputs.road -> labeler.rules
+inputs.volume -> labeler.rate
+inputs.mix -> labeler.rate
+labeler.rules -> out.kind
+labeler.rules -> out.reason

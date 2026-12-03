@@ -1,0 +1,29 @@
+...@../_style
+
+shape: sequence_diagram
+
+ios: iOS {class: external}
+watcher: DriveWatcher {class: new}
+auto: AutoTripUseCase {class: new}
+fsm: TripStateMachine {class: existing}
+rec: SensorRecorder {class: existing}
+log: TripLogStore {class: existing}
+up: UploadPendingEvents {class: existing}
+
+ios -> watcher: automotive activity + coarse fix
+watcher -> auto: drive signal
+auto -> fsm: process(signal)
+fsm -> auto: start
+auto -> log: begin(TripLog)
+auto -> rec: start(full sensors)
+
+rec -> auto: snapshots (events)
+auto -> log: append(events)
+
+ios -> watcher: stationary / walking
+watcher -> auto: drive signal
+auto -> fsm: process(signal)
+fsm -> auto: stop
+auto -> rec: stop()
+auto -> log: finish()
+auto -> up: execute() in background task

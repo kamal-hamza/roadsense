@@ -1,0 +1,26 @@
+...@../_style
+
+direction: right
+
+event: Uploaded event\n(kind + short trace) {class: existing}
+check: Plausibility {class: existing}
+
+snap: Road snapping {
+  class: new
+  valhalla: Valhalla\ntrace_attributes {class: external}
+  fallback: PostGIS nearest way\n+ heading check
+}
+
+key: Cluster key\nway + direction + 30 m bucket {class: new}
+vote: Vote per device\nper kind {class: new}
+rule: >= 5 distinct drivers\nin 12 months {class: existing}
+hotspot: Active hotspot {class: existing}
+
+osm: OpenStreetMap\n(Seattle extract) {class: external}
+
+event -> check -> snap
+snap.valhalla -> key: matched
+snap.fallback -> key: valhalla down / poor match
+key -> vote -> rule -> hotspot
+osm -> snap.valhalla: routing tiles
+osm -> snap.fallback: planet_osm_line

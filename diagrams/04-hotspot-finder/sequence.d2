@@ -1,0 +1,21 @@
+...@../_style
+
+shape: sequence_diagram
+
+app: iPhone {class: existing}
+api: AcceptUpload {class: existing}
+proc: ProcessEvents {class: existing}
+match: RoadMatcher (Valhalla) {class: new}
+repo: HotspotRepository {class: existing}
+
+app -> api: POST /v1/events
+api -> app: 202 Accepted
+api -> proc: spawn(events)
+proc -> proc: plausibility check
+proc -> match: match(trace)
+match -> proc: way id, direction, snapped point
+proc -> repo: find cluster(way, direction, offset bucket) {class: new}
+repo -> proc: hotspot or none
+proc -> repo: create candidate / add vote(kind, device)
+proc -> repo: distinct drivers >= 5 -> promote to active
+proc -> proc: drop trace, keep snapped point {class: new}

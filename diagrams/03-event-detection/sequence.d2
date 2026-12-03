@@ -1,0 +1,18 @@
+...@../_style
+
+shape: sequence_diagram
+
+pipe: DetectionPipeline {class: existing}
+det: Detectors {class: existing}
+ctl: DriveController {class: existing}
+log: TripLog {class: existing}
+trim: PrivacyTrimmer {class: existing}
+api: POST /v1/events {class: existing}
+
+pipe -> det: VehicleMotion
+det -> pipe: candidate (kind, peak g)
+pipe -> pipe: confirm with GPS (speed drop / course change)
+pipe -> ctl: DrivingEvent + 3 s g-trace {class: new}
+ctl -> log: append(brake / turn / accel / swerve / bump) {class: new}
+log -> trim: finished log
+trim -> api: events, all 5 kinds {class: new}
