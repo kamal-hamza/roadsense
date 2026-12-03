@@ -31,6 +31,16 @@ struct FileUploadQueueTests {
         #expect(afterRemove == [newer])
     }
 
+    @Test func `an unreadable batch file is skipped, not fatal`() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "File UploadQueue Tests-\(UUID().uuidString)")
+        let good = batch(createdAt: 1)
+        try await FileUploadQueue(directory: directory).enqueue(good)
+        try Data("{ not a batch".utf8).write(to: directory.appending(path: "\(UUID().uuidString).json"))
+
+        #expect(try await FileUploadQueue(directory: directory).pending() == [good])
+    }
+
     @Test func `an empty queue has nothing pending`() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appending(path: "File UploadQueue Tests-\(UUID().uuidString)")

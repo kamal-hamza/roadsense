@@ -1,9 +1,11 @@
 import Application
 import Domain
 import Foundation
+import OSLog
 
 /// Keeps queued upload batches as one JSON file each, so removing one can't corrupt the others.
 public actor FileUploadQueue: UploadQueue {
+    private static let logger = Logger(subsystem: "com.hkamal.RoadSense", category: "UploadQueue")
     private let directory: URL
 
     public static var defaultDirectory: URL {
@@ -25,7 +27,16 @@ public actor FileUploadQueue: UploadQueue {
         let decoder = JSONDecoder()
         return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" }
-            .map { try decoder.decode(UploadBatch.self, from: Data(contentsOf: $0)) }
+            .compactMap { fileURL in
+                // One unreadable file (e.g. saved by an older version) must not block every other upload.
+                do {
+                    return try decoder.decode(UploadBatch.self, from: Data(contentsOf: fileURL))
+                } catch {
+                    Self.logger
+                        .error("Skipping unreadable batch \(fileURL.lastPathComponent, privacy: .public): \(error)")
+                    return nil
+                }
+            }
             .sorted { $0.createdAt < $1.createdAt }
     }
 

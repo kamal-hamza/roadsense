@@ -1,6 +1,7 @@
 import Application
 import Domain
 import Foundation
+import OSLog
 import SensorCore
 
 /// Writes the open trip log as JSON lines (one per event) and saves finished logs as single JSON files.
@@ -11,6 +12,7 @@ public actor FileTripLogStore: TripLogStore {
         case entry(TripLogEntry)
     }
 
+    private static let logger = Logger(subsystem: "com.hkamal.RoadSense", category: "TripLogs")
     private let directory: URL
     private var openLog: TripLog?
 
@@ -68,7 +70,16 @@ public actor FileTripLogStore: TripLogStore {
         let decoder = JSONDecoder()
         return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" }
-            .map { try decoder.decode(TripLog.self, from: Data(contentsOf: $0)) }
+            .compactMap { fileURL in
+                // One unreadable log (e.g. saved by an older version) must not block every other upload.
+                do {
+                    return try decoder.decode(TripLog.self, from: Data(contentsOf: fileURL))
+                } catch {
+                    Self.logger
+                        .error("Skipping unreadable log \(fileURL.lastPathComponent, privacy: .public): \(error)")
+                    return nil
+                }
+            }
             .sorted { $0.startedAt < $1.startedAt }
     }
 

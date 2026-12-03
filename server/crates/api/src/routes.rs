@@ -117,17 +117,8 @@ async fn upload_events(
         _ => return error(StatusCode::BAD_REQUEST, "send either events or counters"),
     };
     match state.accept_upload.execute(device, upload).await {
-        Ok(UploadOutcome::Accepted(events)) => {
-            // Reply now; voting and metrics happen in the background so the phone isn't kept waiting.
-            if !events.is_empty() {
-                let process = state.process_events.clone();
-                tokio::spawn(async move {
-                    match process.execute(device, events).await {
-                        Ok(report) => tracing::info!(?report, "processed upload"),
-                        Err(store_error) => tracing::error!(%store_error, "processing an upload failed"),
-                    }
-                });
-            }
+        Ok(UploadOutcome::Accepted(report)) => {
+            tracing::info!(?report, "processed upload");
             StatusCode::ACCEPTED.into_response()
         }
         Ok(UploadOutcome::AlreadyReceived) => StatusCode::OK.into_response(),

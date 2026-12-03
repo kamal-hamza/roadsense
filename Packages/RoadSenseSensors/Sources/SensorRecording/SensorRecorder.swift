@@ -166,6 +166,9 @@ public actor SensorRecorder {
     private func handle(_ reading: SensorReading) async {
         // Work on a copy and write it back before any await, so stop() never sees half an update.
         guard var current = session else { return }
+        // Leave `current` the only owner, so its arrays grow in place instead of being copied at 50 Hz.
+        // There's no await before it's written back, so nothing else can see the nil.
+        session = nil
         let newEvents = current.pipeline.process(reading)
         current.events.append(contentsOf: newEvents)
         record(reading, in: &current)

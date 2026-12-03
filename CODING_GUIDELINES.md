@@ -109,7 +109,7 @@ The example "Trips" feature shows the whole flow:
 Domain/Entities/Trip.swift                            entity + invariants
 Application/Ports/TripRepository.swift                port (protocol)
 Application/UseCases/ListTripsUseCase.swift           use case
-Infrastructure/Repositories/InMemoryTripRepository.swift  implementation
+Infrastructure/Persistence/FileTripRepository.swift    implementation
 Presentation/Features/Trips/TripListViewModel.swift   UI state
 Presentation/Features/Trips/TripListView.swift        view
 Presentation/Composition/AppDependencies.swift        what Presentation needs

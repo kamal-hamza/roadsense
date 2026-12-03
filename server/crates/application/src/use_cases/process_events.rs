@@ -5,6 +5,7 @@ use roadsense_domain::curves::CurveEvidence;
 use roadsense_domain::events::{Event, EventKind, HardBrake, Plausibility, SharpTurn};
 use roadsense_domain::hotspot::{Hotspot, HotspotKind, HotspotStatus};
 use roadsense_domain::rules::{Consensus, FeedbackReview, HotspotMatch};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::ports::{Clock, EventRepository, HotspotRepository, RoadNetwork, StoreResult};
@@ -33,6 +34,8 @@ pub struct ProcessEvents {
     pub classifier: Classifier,
     pub review: FeedbackReview,
     pub curves: CurveEvidence,
+    /// Held while a batch runs. Two batches at once could both miss a new hotspot and each create one.
+    pub one_batch_at_a_time: Mutex<()>,
 }
 
 /// How far around a new hotspot to fetch roads for classifying it.
@@ -40,6 +43,7 @@ const ROAD_SEARCH_RADIUS: f64 = 150.0;
 
 impl ProcessEvents {
     pub async fn execute(&self, device: Uuid, events: Vec<Event>) -> StoreResult<ProcessReport> {
+        let _batch = self.one_batch_at_a_time.lock().await;
         let now = self.clock.now();
         let mut report = ProcessReport::default();
         for event in events {
