@@ -2,12 +2,15 @@
 
 use roadsense_domain::events::{EventKind, PassOutcome};
 use roadsense_domain::hotspot::{HotspotKind, HotspotSource, HotspotStatus};
+use roadsense_domain::labels::VoteKind;
 
 pub fn kind_code(kind: HotspotKind) -> &'static str {
     match kind {
         HotspotKind::SharpCurve => "sharp_curve",
         HotspotKind::ShortMerge => "short_merge",
         HotspotKind::SuddenStop => "sudden_stop",
+        HotspotKind::BadRoad => "bad_road",
+        HotspotKind::Swerving => "swerving",
     }
 }
 
@@ -15,6 +18,8 @@ pub fn kind_from_code(code: &str) -> HotspotKind {
     match code {
         "sharp_curve" => HotspotKind::SharpCurve,
         "short_merge" => HotspotKind::ShortMerge,
+        "bad_road" => HotspotKind::BadRoad,
+        "swerving" => HotspotKind::Swerving,
         // The CHECK constraint allows nothing else; sudden stops is the safe default.
         _ => HotspotKind::SuddenStop,
     }
@@ -58,6 +63,9 @@ pub fn source_from_code(code: &str, reported_crashes: Option<i32>) -> HotspotSou
 pub fn event_code(kind: &EventKind) -> &'static str {
     match kind {
         EventKind::HardBrake(_) => "hard_brake",
+        EventKind::HardAcceleration(_) => "hard_acceleration",
+        EventKind::Swerve(_) => "swerve",
+        EventKind::Bump(_) => "bump",
         EventKind::SharpTurn(_) => "sharp_turn",
         EventKind::HotspotPassed { .. } => "hotspot_passed",
         EventKind::WarningShown { .. } => "warning_shown",
@@ -65,6 +73,15 @@ pub fn event_code(kind: &EventKind) -> &'static str {
         EventKind::Muted => "muted",
         EventKind::Unmuted => "unmuted",
         EventKind::Feedback { .. } => "feedback",
+    }
+}
+
+pub fn vote_kind_code(kind: VoteKind) -> &'static str {
+    match kind {
+        VoteKind::HardBrake => "hard_brake",
+        VoteKind::HardAcceleration => "hard_acceleration",
+        VoteKind::Swerve => "swerve",
+        VoteKind::Bump => "bump",
     }
 }
 

@@ -2,7 +2,7 @@
 //! never go on the wire directly. camelCase keys, ISO-8601 dates.
 
 use chrono::{DateTime, Utc};
-use roadsense_domain::events::{Event, EventKind, HardBrake, PassOutcome, SharpTurn, TracePoint, UsageCounters};
+use roadsense_domain::events::{Event, EventKind, HardBrake, Jolt, PassOutcome, SharpTurn, TracePoint, UsageCounters};
 use roadsense_domain::geo::Coordinate;
 use roadsense_domain::hotspot::{HotspotKind, HotspotSource, RouteHotspot};
 use roadsense_domain::metrics::SuccessMetrics;
@@ -39,6 +39,8 @@ pub enum HotspotKindDto {
     SharpCurve,
     ShortMerge,
     SuddenStop,
+    BadRoad,
+    Swerving,
 }
 
 impl From<HotspotKind> for HotspotKindDto {
@@ -47,6 +49,8 @@ impl From<HotspotKind> for HotspotKindDto {
             HotspotKind::SharpCurve => Self::SharpCurve,
             HotspotKind::ShortMerge => Self::ShortMerge,
             HotspotKind::SuddenStop => Self::SuddenStop,
+            HotspotKind::BadRoad => Self::BadRoad,
+            HotspotKind::Swerving => Self::Swerving,
         }
     }
 }
@@ -64,6 +68,9 @@ pub struct RouteHotspotDto {
     /// Crashes the city recorded here, for hotspots from its collision records; `null` for driver-reported ones.
     #[serde(default)]
     pub reported_crashes: Option<u32>,
+    /// Why it has its label, e.g. "Bumps from 6 drivers (75% of reports)"; `null` for crash-record hotspots.
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 impl From<RouteHotspot> for RouteHotspotDto {
@@ -81,6 +88,7 @@ impl From<RouteHotspot> for RouteHotspotDto {
                 HotspotSource::Drivers => None,
                 HotspotSource::CityCollisions { crashes } => Some(crashes),
             },
+            reason: hotspot.reason,
         }
     }
 }
@@ -124,6 +132,9 @@ pub enum EventKindDto {
         seconds_since_warning: Option<f64>,
         trace: Vec<TracePointDto>,
     },
+    HardAcceleration(JoltDto),
+    Swerve(JoltDto),
+    Bump(JoltDto),
     /// Sent only near a hotspot on the route, as evidence it's a curve.
     SharpTurn {
         peak_lateral_acceleration: f64,
@@ -148,6 +159,27 @@ pub enum EventKindDto {
         helpful: bool,
         hotspot_id: Option<Uuid>,
     },
+}
+
+/// A hard acceleration, swerve, or bump (the `type` says which).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoltDto {
+    pub course: Option<f64>,
+    pub speed: Option<f64>,
+    pub peak_acceleration: f64,
+    pub trace: Vec<TracePointDto>,
+}
+
+impl From<JoltDto> for Jolt {
+    fn from(dto: JoltDto) -> Self {
+        Self {
+            course: dto.course,
+            speed: dto.speed,
+            peak_acceleration: dto.peak_acceleration,
+            trace: trace_points(dto.trace),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -208,6 +240,9 @@ impl From<EventDto> for Event {
                 seconds_since_warning,
                 trace: trace_points(trace),
             }),
+            EventKindDto::HardAcceleration(jolt) => EventKind::HardAcceleration(jolt.into()),
+            EventKindDto::Swerve(jolt) => EventKind::Swerve(jolt.into()),
+            EventKindDto::Bump(jolt) => EventKind::Bump(jolt.into()),
             EventKindDto::SharpTurn {
                 peak_lateral_acceleration,
                 trace,

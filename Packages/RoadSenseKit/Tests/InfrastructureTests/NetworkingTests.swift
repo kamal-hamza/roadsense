@@ -110,7 +110,7 @@ struct HTTPHotspotServiceTests {
         let id = UUID()
         StubURLProtocol.script(host: host, [reply(200, """
         {"hotspots":[{"id":"\(id)","kind":"shortMerge","latitude":47.61,"longitude":-122.33,"bearing":2.5,\
-        "driverCount":7,"distanceAlongRoute":812.5},\
+        "driverCount":7,"distanceAlongRoute":812.5,"reason":"A ramp joins the road here. Hard brakes from 7 drivers"},\
         {"id":"\(UUID())","kind":"suddenStop","latitude":47.62,"longitude":-122.33,"bearing":0,\
         "driverCount":0,"distanceAlongRoute":1500,"reportedCrashes":12}]}
         """)])
@@ -126,6 +126,8 @@ struct HTTPHotspotServiceTests {
         // Driver-reported hotspots carry no crash count; ones from the city's records do.
         #expect(hotspots[0].hotspot.reportedCrashes == nil)
         #expect(hotspots[1].hotspot.reportedCrashes == 12)
+        #expect(hotspots[0].hotspot.reason == "A ramp joins the road here. Hard brakes from 7 drivers")
+        #expect(hotspots[1].hotspot.reason == nil)
         let request = try #require(StubURLProtocol.requests(host: host).first)
         #expect(request.url?.path() == "/v1/routes/hotspots")
         #expect(request.value(forHTTPHeaderField: "X-Device-ID") == FixedDevice().id.rawValue.uuidString)
@@ -247,6 +249,30 @@ struct HTTPEventUploaderTests {
         #expect(sent[2]["hotspotId"] as? String == hotspot.uuidString)
         #expect(sent[4]["peakLateralAcceleration"] as? Double == 0.42)
         #expect((sent[4]["trace"] as? [[String: Any]])?.count == 1)
+    }
+
+    @Test func `sends hard accelerations, swerves, and bumps typed by kind`() async throws {
+        let (client, host) = makeClient()
+        StubURLProtocol.script(host: host, [reply(202)])
+        let trace = [TracePoint(coordinate: Coordinate(latitude: 47.6, longitude: -122.3), course: 90)]
+        let events = [JoltRecord.Kind.hardAcceleration, .swerve, .bump].map { kind in
+            UploadEvent(
+                id: UUID(),
+                hour: .now,
+                event: .jolt(JoltRecord(kind: kind, course: 90, speed: 12, peakAcceleration: 1.3, trace: trace)),
+            )
+        }
+
+        _ = await HTTPEventUploader(client: client).upload(batch(.events(events)))
+
+        let body = try #require(StubURLProtocol.requests(host: host).first?.httpBody)
+        let json = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let sent = try #require(json["events"] as? [[String: Any]])
+        #expect(sent.map { $0["type"] as? String } == ["hardAcceleration", "swerve", "bump"])
+        #expect(sent[2]["peakAcceleration"] as? Double == 1.3)
+        #expect(sent[2]["speed"] as? Double == 12)
+        #expect(sent[2]["course"] as? Double == 90)
+        #expect((sent[2]["trace"] as? [[String: Any]])?.count == 1)
     }
 
     @Test func `sends only counters when data sharing is off`() async throws {

@@ -27,6 +27,9 @@ struct TripSummaryView: View {
                     format: .number,
                 )
                 LabeledContent("Sharp turns", value: viewModel.summary.sharpTurns, format: .number)
+                LabeledContent("Swerves", value: viewModel.summary.swerves, format: .number)
+                LabeledContent("Bumps", value: viewModel.summary.bumps, format: .number)
+                LabeledContent("Hard accelerations", value: viewModel.summary.hardAccelerations, format: .number)
             }
             FeedbackSection(viewModel: viewModel)
         }

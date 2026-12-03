@@ -32,15 +32,37 @@ pub struct HardBrake {
 impl HardBrake {
     /// Where the brake happened and which way the car was going: the middle of the trace and its course.
     pub fn location(&self) -> Option<(Coordinate, Bearing)> {
-        let middle = self.trace.get(self.trace.len() / 2)?;
-        // Prefer the course the app logged; else the fix's own course; else the direction the trace moves.
-        let course = self.course.or(middle.course).or_else(|| {
-            let (first, last) = (self.trace.first()?, self.trace.last()?);
-            (first.location.distance_to(&last.location) > 5.0)
-                .then(|| first.location.bearing_to(&last.location).degrees())
-        })?;
-        Some((middle.location, Bearing::new(course)))
+        located(self.course, &self.trace)
     }
+}
+
+/// A hard acceleration, swerve, or bump as the app logged it (which one is the `EventKind`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Jolt {
+    pub course: Option<f64>,
+    /// Speed in m/s at the peak.
+    pub speed: Option<f64>,
+    /// Peak acceleration in g: forward for accelerations, sideways for swerves, vertical for bumps.
+    pub peak_acceleration: f64,
+    pub trace: Vec<TracePoint>,
+}
+
+impl Jolt {
+    /// Where it happened and which way the car was going, the same way as a hard brake.
+    pub fn location(&self) -> Option<(Coordinate, Bearing)> {
+        located(self.course, &self.trace)
+    }
+}
+
+/// The middle fix of a trace and the direction of travel there.
+fn located(course: Option<f64>, trace: &[TracePoint]) -> Option<(Coordinate, Bearing)> {
+    let middle = trace.get(trace.len() / 2)?;
+    // Prefer the course the app logged; else the fix's own course; else the direction the trace moves.
+    let course = course.or(middle.course).or_else(|| {
+        let (first, last) = (trace.first()?, trace.last()?);
+        (first.location.distance_to(&last.location) > 5.0).then(|| first.location.bearing_to(&last.location).degrees())
+    })?;
+    Some((middle.location, Bearing::new(course)))
 }
 
 /// A sharp turn the app logged near a hotspot on the route: evidence that the hotspot is a curve.
@@ -76,6 +98,9 @@ impl PassOutcome {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EventKind {
     HardBrake(HardBrake),
+    HardAcceleration(Jolt),
+    Swerve(Jolt),
+    Bump(Jolt),
     SharpTurn(SharpTurn),
     HotspotPassed {
         hotspot_id: Uuid,
@@ -124,7 +149,7 @@ pub enum Implausible {
     FromTheFuture,
     #[error("the event is older than the upload queue keeps anything")]
     TooOld,
-    #[error("the hard brake or sharp turn has no GPS trace")]
+    #[error("the driving event has no GPS trace")]
     NoTrace,
     #[error("a speed or deceleration is beyond what a car can do")]
     ImpossibleMotion,
@@ -139,8 +164,10 @@ pub enum Implausible {
 pub struct Plausibility {
     /// 70 m/s is about 250 km/h.
     pub maximum_speed: f64,
-    /// Over 1.5 g of braking or cornering is beyond normal cars and tyres.
+    /// Over 1.5 g of braking, accelerating, or cornering is beyond normal cars and tyres.
     pub maximum_deceleration: f64,
+    /// Potholes and rail crossings jolt the car far harder than braking can, so bumps get their own limit.
+    pub maximum_bump: f64,
     /// A few fixes around a brake or turn span at most a few hundred meters.
     pub maximum_trace_span: f64,
     /// The app drops queued batches after 30 days, so anything older is suspect.
@@ -152,6 +179,7 @@ impl Default for Plausibility {
         Self {
             maximum_speed: 70.0,
             maximum_deceleration: 1.5,
+            maximum_bump: 4.0,
             maximum_trace_span: 500.0,
             maximum_age: Duration::days(31),
         }
@@ -169,6 +197,10 @@ impl Plausibility {
         }
         match &event.kind {
             EventKind::HardBrake(brake) => self.check_brake(brake),
+            EventKind::HardAcceleration(jolt) | EventKind::Swerve(jolt) => {
+                self.check_jolt(jolt, self.maximum_deceleration)
+            }
+            EventKind::Bump(jolt) => self.check_jolt(jolt, self.maximum_bump),
             EventKind::SharpTurn(turn) => self.check_turn(turn),
             _ => Ok(()),
         }
@@ -180,6 +212,18 @@ impl Plausibility {
             return Err(Implausible::ImpossibleMotion);
         }
         self.check_trace(&turn.trace)
+    }
+
+    fn check_jolt(&self, jolt: &Jolt, maximum_peak: f64) -> Result<(), Implausible> {
+        self.check_trace(&jolt.trace)?;
+        let peak = jolt.peak_acceleration;
+        let speed_is_bad = jolt
+            .speed
+            .is_some_and(|speed| !speed.is_finite() || speed < 0.0 || speed > self.maximum_speed);
+        if !peak.is_finite() || peak < 0.0 || peak > maximum_peak || speed_is_bad {
+            return Err(Implausible::ImpossibleMotion);
+        }
+        Ok(())
     }
 
     fn check_brake(&self, brake: &HardBrake) -> Result<(), Implausible> {
@@ -320,5 +364,33 @@ mod tests {
             Err(Implausible::ImpossibleMotion)
         );
         assert_eq!(rules.check(&turn(0.4, vec![]), now), Err(Implausible::NoTrace));
+    }
+
+    #[test]
+    fn bumps_may_jolt_harder_than_swerves() {
+        let now = Utc::now();
+        let rules = Plausibility::default();
+        let jolt = |peak: f64| Jolt {
+            course: Some(0.0),
+            speed: Some(15.0),
+            peak_acceleration: peak,
+            trace: trace(&[0.0, 20.0]),
+        };
+
+        assert_eq!(rules.check(&event(EventKind::Bump(jolt(2.5)), now), now), Ok(()));
+        assert_eq!(
+            rules.check(&event(EventKind::Swerve(jolt(2.5)), now), now),
+            Err(Implausible::ImpossibleMotion)
+        );
+        assert_eq!(
+            rules.check(&event(EventKind::HardAcceleration(jolt(-0.1)), now), now),
+            Err(Implausible::ImpossibleMotion)
+        );
+        let mut too_fast = jolt(0.4);
+        too_fast.speed = Some(120.0);
+        assert_eq!(
+            rules.check(&event(EventKind::Bump(too_fast), now), now),
+            Err(Implausible::ImpossibleMotion)
+        );
     }
 }

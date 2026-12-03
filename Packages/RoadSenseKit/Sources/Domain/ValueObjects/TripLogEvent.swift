@@ -5,6 +5,7 @@ public enum TripLogEvent: Hashable, Sendable, Codable {
     case hardBrake(HardBrakeRecord)
     /// Every sharp turn, for the summary; only ones near a hotspot are uploaded.
     case sharpTurn(SharpTurnRecord)
+    case jolt(JoltRecord)
     case hotspotPassed(hotspotID: UUID, outcome: HotspotPassOutcome, brakedHard: Bool)
     case warningShown(hotspotIDs: [UUID], speed: Double?)
     case warningSuppressed(hotspotIDs: [UUID])

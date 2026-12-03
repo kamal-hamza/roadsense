@@ -10,9 +10,10 @@ use roadsense_application::use_cases::*;
 use roadsense_domain::classify::{Classifier, RoadWay};
 use roadsense_domain::collisions::{CrashClustering, CrashRecord};
 use roadsense_domain::curves::CurveEvidence;
-use roadsense_domain::events::{Event, EventKind, HardBrake, Plausibility, SharpTurn, TracePoint, UsageCounters};
+use roadsense_domain::events::{Event, EventKind, HardBrake, Jolt, Plausibility, SharpTurn, TracePoint, UsageCounters};
 use roadsense_domain::geo::{Bearing, Coordinate, Polyline};
 use roadsense_domain::hotspot::{CountedHotspot, Hotspot, HotspotKind, HotspotSource, HotspotStatus};
+use roadsense_domain::labels::{HazardLabels, VoteCounts, VoteKind};
 use roadsense_domain::lookup::RouteLookup;
 use roadsense_domain::metrics::PassCounts;
 use roadsense_domain::rules::{Consensus, FeedbackReview, HotspotMatch};
@@ -60,7 +61,7 @@ impl DeviceRepository for Devices {
 #[derive(Default)]
 struct Hotspots {
     hotspots: Mutex<Vec<Hotspot>>,
-    votes: Mutex<HashMap<(Uuid, Uuid), DateTime<Utc>>>,
+    votes: Mutex<HashMap<(Uuid, Uuid, VoteKind), DateTime<Utc>>>,
     curve_votes: Mutex<HashMap<(Uuid, Uuid), DateTime<Utc>>>,
 }
 impl Hotspots {
@@ -68,11 +69,20 @@ impl Hotspots {
         self.hotspots.lock().unwrap().clone()
     }
     fn drivers(&self, hotspot: Uuid, since: DateTime<Utc>) -> u32 {
+        let votes = self.votes.lock().unwrap();
+        let devices: HashSet<Uuid> = votes
+            .iter()
+            .filter(|((_, h, _), at)| *h == hotspot && **at >= since)
+            .map(|((device, _, _), _)| *device)
+            .collect();
+        devices.len() as u32
+    }
+    fn votes_of(&self, hotspot: Uuid, kind: VoteKind, since: DateTime<Utc>) -> u32 {
         self.votes
             .lock()
             .unwrap()
             .iter()
-            .filter(|((_, h), at)| *h == hotspot && **at >= since)
+            .filter(|((_, h, k), at)| *h == hotspot && *k == kind && **at >= since)
             .count() as u32
     }
 }
@@ -105,12 +115,26 @@ impl HotspotRepository for Hotspots {
         self.hotspots.lock().unwrap().push(hotspot.clone());
         Ok(())
     }
-    async fn record_vote(&self, device: Uuid, hotspot: Uuid, at: DateTime<Utc>) -> StoreResult<()> {
-        self.votes.lock().unwrap().insert((device, hotspot), at);
+    async fn record_vote(&self, device: Uuid, hotspot: Uuid, kind: VoteKind, at: DateTime<Utc>) -> StoreResult<()> {
+        self.votes.lock().unwrap().insert((device, hotspot, kind), at);
         Ok(())
     }
-    async fn distinct_drivers(&self, hotspot: Uuid, since: DateTime<Utc>) -> StoreResult<u32> {
-        Ok(self.drivers(hotspot, since))
+    async fn vote_counts(&self, hotspot: Uuid, since: DateTime<Utc>) -> StoreResult<VoteCounts> {
+        let sharp_turns = self
+            .curve_votes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((_, h), at)| *h == hotspot && **at >= since)
+            .count() as u32;
+        Ok(VoteCounts {
+            drivers: self.drivers(hotspot, since),
+            hard_brakes: self.votes_of(hotspot, VoteKind::HardBrake, since),
+            hard_accelerations: self.votes_of(hotspot, VoteKind::HardAcceleration, since),
+            swerves: self.votes_of(hotspot, VoteKind::Swerve, since),
+            bumps: self.votes_of(hotspot, VoteKind::Bump, since),
+            sharp_turns,
+        })
     }
     async fn set_status(&self, hotspot: Uuid, status: HotspotStatus) -> StoreResult<()> {
         self.hotspots
@@ -121,27 +145,21 @@ impl HotspotRepository for Hotspots {
             .for_each(|h| h.status = status);
         Ok(())
     }
-    async fn set_kind(&self, hotspot: Uuid, kind: HotspotKind) -> StoreResult<()> {
+    async fn set_label(&self, hotspot: Uuid, kind: HotspotKind, reason: &str) -> StoreResult<()> {
         self.hotspots
             .lock()
             .unwrap()
             .iter_mut()
             .filter(|h| h.id == hotspot)
-            .for_each(|h| h.kind = kind);
+            .for_each(|h| {
+                h.kind = kind;
+                h.reason = Some(reason.to_owned());
+            });
         Ok(())
     }
     async fn record_curve_vote(&self, device: Uuid, hotspot: Uuid, at: DateTime<Utc>) -> StoreResult<()> {
         self.curve_votes.lock().unwrap().insert((device, hotspot), at);
         Ok(())
-    }
-    async fn distinct_curve_drivers(&self, hotspot: Uuid, since: DateTime<Utc>) -> StoreResult<u32> {
-        Ok(self
-            .curve_votes
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|((_, h), at)| *h == hotspot && **at >= since)
-            .count() as u32)
     }
     async fn active_with_driver_counts(&self, since: DateTime<Utc>) -> StoreResult<Vec<CountedHotspot>> {
         Ok(self
@@ -245,6 +263,7 @@ fn process_events(hotspots: Arc<Hotspots>, events: Arc<Events>, roads: Vec<RoadW
         classifier: Classifier::default(),
         review: FeedbackReview::default(),
         curves: CurveEvidence::default(),
+        labels: HazardLabels::default(),
         one_batch_at_a_time: tokio::sync::Mutex::default(),
     }
 }
@@ -268,6 +287,27 @@ fn hard_brake_at(meters: f64) -> Event {
             nearest_hotspot_id: None,
             was_warned: false,
             seconds_since_warning: None,
+            trace,
+        }),
+    }
+}
+
+/// A hard acceleration, swerve, or bump (`kind` wraps it) at `meters` north, heading north.
+fn jolt_at(meters: f64, kind: fn(Jolt) -> EventKind) -> Event {
+    let trace = [meters - 20.0, meters, meters + 20.0]
+        .iter()
+        .map(|&m| TracePoint {
+            location: north(m),
+            course: Some(0.0),
+        })
+        .collect();
+    Event {
+        id: Uuid::new_v4(),
+        hour: now() - Duration::hours(2),
+        kind: kind(Jolt {
+            course: Some(0.0),
+            speed: Some(12.0),
+            peak_acceleration: 0.8,
             trace,
         }),
     }
@@ -348,6 +388,7 @@ async fn five_drivers_cornering_hard_through_a_hotspot_make_it_a_curve() {
     let stop = active_hotspot(500.0);
     let mut merge = active_hotspot(1500.0);
     merge.kind = HotspotKind::ShortMerge;
+    merge.road_shape = HotspotKind::ShortMerge;
     hotspots.insert(&stop).await.unwrap();
     hotspots.insert(&merge).await.unwrap();
     let process = process_events(hotspots.clone(), Arc::new(Events::default()), vec![north_road()]);
@@ -368,8 +409,77 @@ async fn five_drivers_cornering_hard_through_a_hotspot_make_it_a_curve() {
     assert_eq!(kinds[&stop.id], HotspotKind::SharpCurve);
     // The ramp is still the hazard there.
     assert_eq!(kinds[&merge.id], HotspotKind::ShortMerge);
-    assert_eq!(reports.iter().map(|r| r.relabeled_as_curves).sum::<u32>(), 1);
-    assert_eq!(reports[3].relabeled_as_curves, 0, "four drivers aren't enough");
+    assert_eq!(reports.iter().map(|r| r.relabeled).sum::<u32>(), 1);
+    assert_eq!(reports[3].relabeled, 0, "four drivers aren't enough");
+}
+
+#[tokio::test]
+async fn bumps_from_five_drivers_make_an_active_bad_road_hotspot_with_a_reason() {
+    let hotspots = Arc::new(Hotspots::default());
+    let process = process_events(hotspots.clone(), Arc::new(Events::default()), vec![north_road()]);
+
+    let mut reports = Vec::new();
+    for _ in 0..5 {
+        reports.push(
+            process
+                .execute(Uuid::new_v4(), vec![jolt_at(500.0, EventKind::Bump)])
+                .await
+                .unwrap(),
+        );
+    }
+
+    let all = hotspots.all();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].status, HotspotStatus::Active);
+    assert_eq!(all[0].kind, HotspotKind::BadRoad);
+    assert_eq!(all[0].road_shape, HotspotKind::SuddenStop);
+    assert_eq!(all[0].reason.as_deref(), Some("Bumps from 5 drivers (100% of reports)"));
+    assert_eq!(reports[4].relabeled, 1);
+}
+
+#[tokio::test]
+async fn brakes_and_swerves_at_one_spot_share_a_hotspot_and_the_majority_names_it() {
+    let hotspots = Arc::new(Hotspots::default());
+    let process = process_events(hotspots.clone(), Arc::new(Events::default()), vec![]);
+
+    for _ in 0..2 {
+        process
+            .execute(Uuid::new_v4(), vec![hard_brake_at(500.0)])
+            .await
+            .unwrap();
+    }
+    for _ in 0..5 {
+        process
+            .execute(Uuid::new_v4(), vec![jolt_at(505.0, EventKind::Swerve)])
+            .await
+            .unwrap();
+    }
+
+    let all = hotspots.all();
+    assert_eq!(all.len(), 1, "every report matched the first hotspot");
+    assert_eq!(all[0].kind, HotspotKind::Swerving);
+}
+
+#[tokio::test]
+async fn one_driver_braking_and_swerving_is_one_driver_toward_activation() {
+    let hotspots = Arc::new(Hotspots::default());
+    let process = process_events(hotspots.clone(), Arc::new(Events::default()), vec![]);
+    let driver = Uuid::new_v4();
+    let others = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+
+    process
+        .execute(driver, vec![hard_brake_at(500.0), jolt_at(500.0, EventKind::Swerve)])
+        .await
+        .unwrap();
+    for other in others {
+        process.execute(other, vec![hard_brake_at(500.0)]).await.unwrap();
+    }
+
+    assert_eq!(
+        hotspots.all()[0].status,
+        HotspotStatus::Candidate,
+        "four drivers, five votes"
+    );
 }
 
 #[tokio::test]
@@ -460,9 +570,15 @@ async fn lookup_returns_hotspots_with_enough_drivers_on_the_route() {
     hotspots.insert(&busy).await.unwrap();
     hotspots.insert(&quiet).await.unwrap();
     for _ in 0..6 {
-        hotspots.record_vote(Uuid::new_v4(), busy.id, now()).await.unwrap();
+        hotspots
+            .record_vote(Uuid::new_v4(), busy.id, VoteKind::HardBrake, now())
+            .await
+            .unwrap();
     }
-    hotspots.record_vote(Uuid::new_v4(), quiet.id, now()).await.unwrap();
+    hotspots
+        .record_vote(Uuid::new_v4(), quiet.id, VoteKind::HardBrake, now())
+        .await
+        .unwrap();
     let lookup = LookupRouteHotspots {
         devices,
         hotspots,
@@ -586,11 +702,16 @@ async fn nightly_demotes_active_hotspots_whose_votes_aged_out() {
     hotspots.insert(&imported).await.unwrap();
     for _ in 0..5 {
         hotspots
-            .record_vote(Uuid::new_v4(), stale.id, now() - Duration::days(400))
+            .record_vote(
+                Uuid::new_v4(),
+                stale.id,
+                VoteKind::HardBrake,
+                now() - Duration::days(400),
+            )
             .await
             .unwrap();
         hotspots
-            .record_vote(Uuid::new_v4(), busy.id, now() - Duration::days(10))
+            .record_vote(Uuid::new_v4(), busy.id, VoteKind::HardBrake, now() - Duration::days(10))
             .await
             .unwrap();
     }

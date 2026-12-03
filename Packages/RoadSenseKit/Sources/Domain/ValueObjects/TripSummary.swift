@@ -8,6 +8,9 @@ public struct TripSummary: Hashable, Sendable {
     /// Hard brakes linked to a hotspot.
     public let hardBrakesNearHotspots: Int
     public let sharpTurns: Int
+    public let hardAccelerations: Int
+    public let swerves: Int
+    public let bumps: Int
     /// Hotspots the driver was warned about, in order, for the "which warning wasn't useful?" picker.
     public let warnedHotspotIDs: [UUID]
 
@@ -24,6 +27,7 @@ public struct TripSummary: Hashable, Sendable {
         var brakes = 0
         var brakesNearHotspots = 0
         var turns = 0
+        var jolts: [JoltRecord.Kind: Int] = [:]
         var warnedIDs: [UUID] = []
         for entry in log.entries {
             switch entry.event {
@@ -39,6 +43,8 @@ public struct TripSummary: Hashable, Sendable {
                 }
             case .sharpTurn:
                 turns += 1
+            case let .jolt(record):
+                jolts[record.kind, default: 0] += 1
             case .warningSuppressed, .muted, .unmuted, .feedback:
                 break
             }
@@ -48,6 +54,9 @@ public struct TripSummary: Hashable, Sendable {
         hardBrakes = brakes
         hardBrakesNearHotspots = brakesNearHotspots
         sharpTurns = turns
+        hardAccelerations = jolts[.hardAcceleration] ?? 0
+        swerves = jolts[.swerve] ?? 0
+        bumps = jolts[.bump] ?? 0
         warnedHotspotIDs = warnedIDs
     }
 }

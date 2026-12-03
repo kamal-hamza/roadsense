@@ -32,7 +32,7 @@ struct EventDTO: Encodable {
     private enum Keys: String, CodingKey {
         case id, hour, type
         case course, speedBefore, speedAfter, peakDeceleration, nearestHotspotId, wasWarned, secondsSinceWarning, trace
-        case peakLateralAcceleration
+        case peakLateralAcceleration, peakAcceleration
         case hotspotId, outcome, secondsOfWarning, brakedHard
         case hotspotIds, speed
         case helpful
@@ -60,6 +60,12 @@ struct EventDTO: Encodable {
         case let .sharpTurn(record):
             try container.encode("sharpTurn", forKey: .type)
             try container.encode(record.peakLateralAcceleration, forKey: .peakLateralAcceleration)
+            try container.encode(record.trace.map(TracePointDTO.init), forKey: .trace)
+        case let .jolt(record):
+            try container.encode(record.kind.rawValue, forKey: .type)
+            try container.encodeIfPresent(record.course, forKey: .course)
+            try container.encodeIfPresent(record.speed, forKey: .speed)
+            try container.encode(record.peakAcceleration, forKey: .peakAcceleration)
             try container.encode(record.trace.map(TracePointDTO.init), forKey: .trace)
         case let .hotspotPassed(hotspotID, outcome, brakedHard):
             try encodePass(hotspotID: hotspotID, outcome: outcome, brakedHard: brakedHard, into: &container)

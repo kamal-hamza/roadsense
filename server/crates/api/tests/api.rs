@@ -1,7 +1,5 @@
 //! HTTP round trips against the in-memory store: the wire format, status codes, and the voting flow.
 
-use std::time::Duration;
-
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -96,6 +94,22 @@ fn hard_brake(meters: f64) -> Value {
     })
 }
 
+fn bump(meters: f64) -> Value {
+    let trace: Vec<Value> = [meters - 20.0, meters, meters + 20.0]
+        .iter()
+        .map(|&m| json!({ "latitude": north(m).0, "longitude": north(m).1, "course": 0.0 }))
+        .collect();
+    json!({
+        "id": Uuid::new_v4(),
+        "hour": chrono::Utc::now().to_rfc3339(),
+        "type": "bump",
+        "course": 0.0,
+        "speed": 12.0,
+        "peakAcceleration": 1.2,
+        "trace": trace,
+    })
+}
+
 fn upload(events: Vec<Value>) -> Value {
     json!({ "batchId": Uuid::new_v4(), "createdAt": chrono::Utc::now().to_rfc3339(), "events": events })
 }
@@ -121,21 +135,29 @@ async fn five_drivers_braking_at_one_spot_put_it_on_everyones_route() {
         assert_eq!(status, StatusCode::ACCEPTED);
     }
 
-    // Uploads are processed in the background after the 202, so give them a moment.
-    let mut found = None;
-    for _ in 0..50 {
-        let (_, body) = send(&app, "POST", "/v1/routes/hotspots", Some(checker), route()).await;
-        let response: RouteHotspotsResponse = serde_json::from_value(body).unwrap();
-        if !response.hotspots.is_empty() {
-            found = Some(response);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let response = found.expect("the hotspot became active");
+    // Uploads are processed before the reply, so the hotspot is active already.
+    let (_, body) = send(&app, "POST", "/v1/routes/hotspots", Some(checker), route()).await;
+    let response: RouteHotspotsResponse = serde_json::from_value(body).unwrap();
     assert_eq!(response.hotspots.len(), 1);
     assert_eq!(response.hotspots[0].driver_count, 5);
     assert!((response.hotspots[0].distance_along_route - 1200.0).abs() < 5.0);
+}
+
+#[tokio::test]
+async fn bumps_from_five_drivers_show_as_bad_road_with_a_reason() {
+    let app = app();
+    let checker = register(&app).await;
+    for _ in 0..5 {
+        let driver = register(&app).await;
+        let (status, _) = send(&app, "POST", "/v1/events", Some(driver), upload(vec![bump(700.0)])).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+    }
+
+    let (_, body) = send(&app, "POST", "/v1/routes/hotspots", Some(checker), route()).await;
+
+    let hotspot = &body["hotspots"][0];
+    assert_eq!(hotspot["kind"], "badRoad", "{body}");
+    assert_eq!(hotspot["reason"], "Bumps from 5 drivers (100% of reports)");
 }
 
 #[tokio::test]

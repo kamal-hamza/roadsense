@@ -6,6 +6,7 @@ use roadsense_domain::classify::RoadWay;
 use roadsense_domain::events::{Event, UsageCounters};
 use roadsense_domain::geo::{Coordinate, Polyline};
 use roadsense_domain::hotspot::{CountedHotspot, Hotspot, HotspotKind, HotspotStatus};
+use roadsense_domain::labels::{VoteCounts, VoteKind};
 use roadsense_domain::metrics::PassCounts;
 use thiserror::Error;
 use uuid::Uuid;
@@ -40,14 +41,15 @@ pub trait HotspotRepository: Send + Sync {
     /// Every hotspot (any status) within `radius` meters of `location`.
     async fn near(&self, location: Coordinate, radius: f64) -> StoreResult<Vec<Hotspot>>;
     async fn insert(&self, hotspot: &Hotspot) -> StoreResult<()>;
-    /// One vote per device per hotspot: a repeat only moves the vote's time.
-    async fn record_vote(&self, device: Uuid, hotspot: Uuid, at: DateTime<Utc>) -> StoreResult<()>;
-    async fn distinct_drivers(&self, hotspot: Uuid, since: DateTime<Utc>) -> StoreResult<u32>;
+    /// One vote per device per hotspot per kind: a repeat only moves the vote's time.
+    async fn record_vote(&self, device: Uuid, hotspot: Uuid, kind: VoteKind, at: DateTime<Utc>) -> StoreResult<()>;
+    /// Distinct drivers per kind (curve votes included) since `since`, and distinct drivers across the votes.
+    async fn vote_counts(&self, hotspot: Uuid, since: DateTime<Utc>) -> StoreResult<VoteCounts>;
     async fn set_status(&self, hotspot: Uuid, status: HotspotStatus) -> StoreResult<()>;
-    async fn set_kind(&self, hotspot: Uuid, kind: HotspotKind) -> StoreResult<()>;
+    /// Changes the label shown to drivers and why it has it.
+    async fn set_label(&self, hotspot: Uuid, kind: HotspotKind, reason: &str) -> StoreResult<()>;
     /// One curve vote per device per hotspot (a sharp turn through it); a repeat only moves the time.
     async fn record_curve_vote(&self, device: Uuid, hotspot: Uuid, at: DateTime<Utc>) -> StoreResult<()>;
-    async fn distinct_curve_drivers(&self, hotspot: Uuid, since: DateTime<Utc>) -> StoreResult<u32>;
     /// Every active hotspot with its distinct drivers since `since` (for the nightly job).
     async fn active_with_driver_counts(&self, since: DateTime<Utc>) -> StoreResult<Vec<CountedHotspot>>;
     async fn flag_for_review(&self, hotspot: Uuid) -> StoreResult<()>;

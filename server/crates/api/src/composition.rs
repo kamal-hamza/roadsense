@@ -13,6 +13,7 @@ use roadsense_domain::classify::{Classifier, RoadWay};
 use roadsense_domain::curves::CurveEvidence;
 use roadsense_domain::events::Plausibility;
 use roadsense_domain::geo::Coordinate;
+use roadsense_domain::labels::HazardLabels;
 use roadsense_domain::lookup::RouteLookup;
 use roadsense_domain::rules::{Consensus, FeedbackReview, HotspotMatch};
 use roadsense_infrastructure::memory::MemoryStore;
@@ -84,6 +85,7 @@ pub fn build_state(storage: Storage, admin_token: Option<String>) -> AppState {
                 classifier: Classifier::default(),
                 review: FeedbackReview::default(),
                 curves: CurveEvidence::default(),
+                labels: HazardLabels::default(),
                 one_batch_at_a_time: Mutex::default(),
             }),
             clock: clock.clone(),

@@ -7,6 +7,7 @@ pub mod curves;
 pub mod events;
 pub mod geo;
 pub mod hotspot;
+pub mod labels;
 pub mod lookup;
 pub mod metrics;
 pub mod rules;
