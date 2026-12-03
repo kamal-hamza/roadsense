@@ -28,7 +28,7 @@ public struct PrivacyTrimmer: Sendable {
             case .warningSuppressed: suppressed += 1
             case .muted: mutes += 1
             case .hotspotPassed: passed += 1
-            case .hardBrake, .sharpTurn, .unmuted, .feedback: break
+            case .hardBrake, .sharpTurn, .jolt, .unmuted, .feedback: break
             }
         }
         return UsageCounters(
@@ -57,6 +57,8 @@ public struct PrivacyTrimmer: Sendable {
             return .hardBrake(record.withTrace(record.trace.filter(keep)))
         case let .sharpTurn(record):
             return .sharpTurn(record.withTrace(record.trace.filter(keep)))
+        case let .jolt(record):
+            return .jolt(record.withTrace(record.trace.filter(keep)))
         default:
             return entry.event
         }

@@ -1,0 +1,21 @@
+...@../_style
+
+shape: sequence_diagram
+
+src: SensorSource {class: existing}
+est: VehicleFrameEstimator {class: existing}
+pipe: DetectionPipeline {class: existing}
+test: Fixture replay test {class: new}
+
+test -> src: replay real log (mount / cupholder / pocket)
+src -> est: motion sample (phone axes)
+est -> est: low-pass gravity -> up axis
+src -> est: GPS fix (speed, course)
+est -> est: correlate accel with speed change -> forward axis
+est -> pipe: VehicleMotion (car axes, confidence) {class: new}
+
+src -> est: gravity swings (phone moved)
+est -> est: reset frame, unsettle
+est -> pipe: settled = false (events suppressed)
+
+pipe -> test: forward-axis error, settle time

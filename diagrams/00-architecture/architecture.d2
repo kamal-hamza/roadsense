@@ -1,0 +1,98 @@
+...@../_style
+
+# The whole project: the iOS app's two Swift packages, the composition root, the Rust server, the database,
+# and the outside services. Solid arrows: "depends on" (module imports). Dashed arrows: data at runtime.
+
+vars: {
+  d2-config: {
+    # ELK keeps nested modules tidier than the default layout for a diagram this size.
+    layout-engine: elk
+  }
+}
+
+direction: down
+
+ios: iPhone hardware and iOS {
+  class: external
+  grid-columns: 5
+  motion: Core Motion\naccelerometer, gyroscope,\nmotion activity
+  location: Core Location\nGPS, speed, course
+  mapkit: MapKit\nplace search, directions
+  alerts: AVSpeech + notifications\nspoken warnings
+  storage: Keychain + files\ndevice id, trips, queue
+}
+
+app: iOS app (Swift 6, SwiftUI) {
+  root: RoadSense app target: composition root\nRoadSenseApp (@main) + AppContainer\nthe only place that builds concrete types {
+    style.fill: "#FFF8E1"
+    style.stroke: "#F9A825"
+  }
+
+  kit: Packages/RoadSenseKit (the app's layers) {
+    presentation: Presentation\nSwiftUI views + @Observable view models\nPlan, Drive, Summary, Trips, Recording, Settings
+    application: Application\nuse cases + ports\nDriveTrip, FindRouteHotspots, UploadPendingEvents, ...
+    domain: Domain\nTrip, TripLog, Route, Hotspot\nWarningEngine, PrivacyTrimmer
+    infrastructure: Infrastructure\nfile stores, Keychain, HTTP client\nMapKit adapters, SystemDriveAlerter
+
+    presentation -> application
+    presentation -> domain
+    application -> domain
+    infrastructure -> application
+    infrastructure -> domain
+  }
+
+  sensors: Packages/RoadSenseSensors (self-contained) {
+    device: SensorDevice\nlive, replay, and simulated sources\nJSONL sensor logs
+    recording: SensorRecording\nSensorRecorder + ports
+    core: SensorCore\nvehicle frame, event detectors,\ntrip state machine (pure)
+    simulation: DriveSimulation\nsynthetic drives
+
+    device -> recording
+    device -> simulation
+    recording -> core
+    simulation -> core
+  }
+
+  kit.domain -> sensors.core
+  kit.application -> sensors.recording
+  root -> kit.presentation: builds
+  root -> kit.infrastructure: builds
+  root -> sensors.device: builds
+}
+
+server: Rust server (Cargo workspace, axum + sqlx) {
+  api: api crate\nHTTP routes, wire DTOs, composition root\nimport-collisions tool
+  application: application crate\nuse cases + ports\nAcceptUpload, ProcessEvents, LookupRouteHotspots
+  domain: domain crate\nvoting rules, hazard labels,\nroad classification, route lookup
+  infrastructure: infrastructure crate\nPostgres store, in-memory store,\nOSM roads, rate limiter
+
+  api -> application
+  api -> infrastructure: builds
+  application -> domain
+  infrastructure -> application
+  infrastructure -> domain
+}
+
+db: PostgreSQL + PostGIS\nhotspots, votes, events, roads\nDocker locally, Supabase hosted {
+  shape: cylinder
+}
+
+outside: Outside data and services {
+  class: external
+  grid-columns: 4
+  osm: OpenStreetMap\nroads via Overpass + osm2pgsql
+  crashes: Seattle SDOT\ncollision records
+  render: Render\nhosts the server
+  github: GitHub Actions\nCI, keep-alive ping to /health
+}
+
+# Runtime data flow.
+app.sensors.device -> ios.motion: reads {style.stroke-dash: 3}
+app.sensors.device -> ios.location: reads {style.stroke-dash: 3}
+app.kit.infrastructure -> ios.mapkit: search, routes {style.stroke-dash: 3}
+app.kit.infrastructure -> ios.alerts: speaks {style.stroke-dash: 3}
+app.kit.infrastructure -> ios.storage: saves {style.stroke-dash: 3}
+app.kit.infrastructure -> server.api: "HTTPS JSON /v1\ntrimmed events up, route hotspots down" {style.stroke-dash: 3}
+server.infrastructure -> db: SQL {style.stroke-dash: 3}
+outside.osm -> db: road import {style.stroke-dash: 3}
+outside.crashes -> server.api: crash import {style.stroke-dash: 3}

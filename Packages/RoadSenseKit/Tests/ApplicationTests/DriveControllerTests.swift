@@ -270,3 +270,39 @@ struct DriveControllerTests {
         #expect(abs(controller.update.routeLength - 2000) < 1)
     }
 }
+
+/// Kept apart so the main suite stays under SwiftLint's type length limit.
+extension DriveControllerTests {
+    @Test func `hard accelerations, swerves, and bumps are logged with a trace`() {
+        var controller = DriveController(plan: plan)
+        for second in 0 ... 5 {
+            let current = Self.fix(at: Self.point(Double(second) * 15), time: Double(second))
+            _ = controller.process(location: current, events: [], at: current.timestamp)
+        }
+        let jolt = { (kind: DrivingEventKind) in
+            DrivingEvent(
+                kind: kind,
+                timestamp: Self.start.addingTimeInterval(4),
+                duration: 0.3,
+                peakAcceleration: 1.1,
+                speed: 15,
+                course: 0,
+                coordinate: Self.point(60),
+                confidence: 1,
+            )
+        }
+
+        let effects = controller.process(
+            location: nil,
+            events: [jolt(.hardAcceleration), jolt(.swerve), jolt(.bump)],
+            at: Self.start.addingTimeInterval(5),
+        )
+
+        let records = effects.compactMap { effect -> JoltRecord? in
+            guard case let .log(entry) = effect, case let .jolt(record) = entry.event else { return nil }
+            return record
+        }
+        #expect(records.map(\.kind) == [.hardAcceleration, .swerve, .bump])
+        #expect(records.allSatisfy { $0.peakAcceleration == 1.1 && $0.speed == 15 && $0.trace.count == 5 })
+    }
+}

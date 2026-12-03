@@ -73,6 +73,9 @@ struct TripLogTests {
         log.append(entry(brake(nearHotspot: first)))
         log.append(entry(brake(nearHotspot: nil)))
         log.append(entry(.sharpTurn(SharpTurnRecord(peakLateralAcceleration: 0.4, nearestHotspotID: nil, trace: []))))
+        for kind in [JoltRecord.Kind.bump, .bump, .swerve] {
+            log.append(entry(.jolt(JoltRecord(kind: kind, course: 0, speed: 10, peakAcceleration: 1, trace: []))))
+        }
         log.append(entry(.hotspotPassed(hotspotID: first, outcome: .warned(secondsOfWarning: 8), brakedHard: true)))
         log.append(entry(.hotspotPassed(hotspotID: second, outcome: .missed, brakedHard: false)))
 
@@ -83,6 +86,9 @@ struct TripLogTests {
         #expect(summary.hardBrakes == 2)
         #expect(summary.hardBrakesNearHotspots == 1)
         #expect(summary.sharpTurns == 1)
+        #expect(summary.bumps == 2)
+        #expect(summary.swerves == 1)
+        #expect(summary.hardAccelerations == 0)
         #expect(summary.warnedHotspotIDs == [first, second])
         #expect(summary.asksForFeedback)
     }

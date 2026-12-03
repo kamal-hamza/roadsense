@@ -21,9 +21,11 @@ RoadSense is a native iOS app written in Swift with SwiftUI.
 - **Toolchain:** Xcode 27, Swift 6 language mode, strict concurrency
 - **Architecture:** layered / Clean Architecture, one Swift module per layer, plus a
   self-contained sensor package (below)
-- **Dependencies:** no third-party packages. Ask before adding one. If approved,
-  add it to the layer that needs it in `Packages/RoadSenseKit/Package.swift`, never
-  to the app target directly. No CocoaPods or Carthage.
+- **Dependencies:** third-party packages are allowed. Prefer an Apple framework
+  when it does the job. Add a package only to the layer (module) that needs it, in
+  that package's `Package.swift`, never to the app target directly, and never to
+  work around a layering error. No CocoaPods or Carthage. The Rust server adds
+  crates to the one crate (layer) that needs them.
 
 ## Architecture (summary)
 
@@ -43,6 +45,9 @@ Packages/RoadSenseSensors (self-contained; knows nothing about trips or UI)
    Location, logs)   ports)
 
 RoadSense app target = composition root (like Program.cs): wires both together.
+
+server/ (Rust): its own Cargo workspace, one crate per layer (domain, application, infrastructure, api).
+  Shares no code with the app; the HTTP API is the only contract.
 ```
 
 | Module | Path | Holds | May import |
@@ -52,7 +57,7 @@ RoadSense app target = composition root (like Program.cs): wires both together.
 | Infrastructure | `.../RoadSenseKit/Sources/Infrastructure` | Port implementations (trip storage) | `Application`, `Domain`, Apple frameworks except sensors |
 | Presentation | `.../RoadSenseKit/Sources/Presentation` | SwiftUI views, `@Observable` view models | `Application`, `Domain`, `SensorCore`, `SensorRecording`, SwiftUI |
 | SensorCore | `Packages/RoadSenseSensors/Sources/SensorCore` | Readings, vehicle frame estimator, event detectors, trip state machine | `Foundation` only |
-| SensorRecording | `.../RoadSenseSensors/Sources/SensorRecording` | `SensorRecorder`, ports `SensorSource` / `SensorLogStore` | `SensorCore`, `Foundation` |
+| SensorRecording | `.../RoadSenseSensors/Sources/SensorRecording` | `SensorRecorder`, ports `SensorSource` / `SensorLogStore` / `LocationServices` | `SensorCore`, `Foundation` |
 | SensorDevice | `.../RoadSenseSensors/Sources/SensorDevice` | Live/replay/simulated sensor sources, file sensor logs | Core Motion, Core Location, anything above |
 | DriveSimulation | `.../RoadSenseSensors/Sources/DriveSimulation` | Synthetic drives for tests and the simulator | `SensorCore` |
 | Composition root | `RoadSense/App` | `@main`, `AppContainer` | everything |
@@ -73,13 +78,19 @@ Non-negotiables:
   code, or add a port.
 - Build features inside-out: Domain → Application (port + use case) →
   Infrastructure → Presentation → wire in `AppContainer` → tests per layer.
-  The example **Trips** feature shows every step. It's a placeholder, so replace it
-  once real features exist.
+  The **Plan** feature (location access → destination search → route choice) shows
+  every step: `LocationServices` port, `SearchPlacesUseCase` / `PlanRouteUseCase`,
+  MapKit adapters in `Infrastructure/Services/`, `Features/Plan/`, `AppContainer`.
+- **Frontend and backend stay separate.** The app's Domain models only what the app
+  does. Server rules (votes, consensus, hotspot activation and classification) live
+  only in `server/`. Wire-format DTOs live only in `Infrastructure/Networking/`
+  (app) and the server's API crate, never in Domain. See
+  [`CODING_GUIDELINES.md` §1.8](CODING_GUIDELINES.md#18-the-backend-server-server).
 
 ## Tooling
 
 - **mise installs tools, and only tools.** `mise.toml` pins `just`, `swiftformat`,
-  `swiftlint`, and `xcbeautify`. Run `mise install` once. Add new CLI tools there,
+  `swiftlint`, `xcbeautify`, `rust`, and `d2` (diagrams). Run `mise install` once. Add new CLI tools there,
   not through Homebrew. Don't define mise tasks.
 - **just runs commands.** Every project command is a recipe in `justfile`. Use the
   recipes rather than calling `xcodebuild` by hand. CI runs the same recipes.
@@ -91,7 +102,7 @@ recipes as `mise exec -- just <recipe>`.
 | Command           | What it does                                            |
 | ----------------- | ------------------------------------------------------- |
 | `just`            | List recipes                                            |
-| `just build`      | Build for the iOS Simulator                             |
+| `just build`      | Render the diagrams, then build for the iOS Simulator   |
 | `just test`       | Run all tests (both packages + app) on the Simulator    |
 | `just test-sensors` | Run the sensor package's tests on the Mac with `swift test` (fast) |
 | `just run`        | Build, install, and launch the app in the Simulator     |
@@ -100,6 +111,16 @@ recipes as `mise exec -- just <recipe>`.
 | `just format`     | Auto-format and apply SwiftLint autocorrections         |
 | `just check`      | format + lint + test-sensors + test                     |
 | `just clean`      | Delete `build/`                                         |
+| `just server-db`  | Start local PostGIS in Docker (`server/compose.yaml`)   |
+| `just server-run` | Run the Rust API server against PostGIS on :8080        |
+| `just server-test` | Server unit + API tests (no database)                  |
+| `just server-test-db` | Server PostGIS integration tests (starts the database) |
+| `just server-lint` | `cargo fmt --check` + `clippy -D warnings`             |
+| `just server-share` | Share the running server over Tailscale; prints its HTTPS address |
+| `just server-unshare` | Stop sharing over Tailscale                          |
+| `just server-import-osm` | Import Seattle's OpenStreetMap roads (hotspot types, crash directions) |
+| `just server-import-collisions` | Import Seattle's rear-end crash records as hotspots (needs the roads) |
+| `just diagrams`   | Render the D2 diagrams in `diagrams/` to SVG (also run by `build` and `check`) |
 | `just open`       | Open the project in Xcode                               |
 
 Environment overrides:
@@ -119,12 +140,34 @@ Before you call a change done:
 3. For UI changes, run `just run`, then `just screenshot`, and look at the image.
    This machine may not have Simulator.app, so the simulator can run headless.
    Screenshots still work.
-   - To see the live recording screen without tapping, relaunch with the debug hook:
-     `xcrun simctl launch booted com.hkamal.RoadSense -autoStartRecording`. In the
-     simulator, sensors come from a simulated drive (`SimulatedSensorSource`).
-4. When working on sensor algorithms, iterate with `just test-sensors`. Add test
+   - Debug-only launch hooks let you reach screens without tapping:
+     - `xcrun simctl launch booted com.hkamal.RoadSense -autoStartRecording` opens
+       Settings → Sensor Recording and starts recording. In the simulator, sensors
+       come from a simulated drive (`SimulatedSensorSource`).
+     - `... -searchDestination "Space Needle"` runs a destination search on launch.
+       One match goes straight to the route choice screen. Add `-autoCheckHazards`
+       to continue to the hazards list with the best route, and `-autoStartDrive
+       -skipNotificationPrompt` to start driving it. In the simulator the
+       simulated car drives the planned route (about 30 mph) and stops at the end.
+     - `-backendOffline` makes the demo backend (hotspots and uploads) act
+       unreachable, to see the saved-hotspots and "no hazard data" screens and
+       the upload retry queue.
+   - In the simulator, location comes from `SimulatedLocationServices` (always
+     allowed, downtown Seattle). Place search and directions use real MapKit.
+     Debug builds talk to the Rust server at `http://localhost:8080`
+     (`ROADSENSE_API_BASE_URL`); start it with `just server-run`. Without it,
+     lookups fall back to saved hotspots. `-demoBackend` uses the demo services
+     instead (no server needed). Release builds use the hosted server on Render
+     (`https://roadsense-3dfs.onrender.com`, Supabase database); `.github/workflows/keep-alive.yml`
+     pings its `/health` every 10 minutes so it doesn't sleep.
+4. To test on a real iPhone against the local server, use Tailscale (works on Wi-Fi and cellular):
+   install the Tailscale app on the Mac and the iPhone, sign both in to the same account, and enable
+   MagicDNS and HTTPS certificates in the Tailscale admin console (DNS page). Then `just server-run`,
+   `just server-share` in another terminal, and on the phone paste the printed address into
+   Settings > Debug > Server, tap Save, and reopen the app. Keep the Mac awake while driving.
+5. When working on sensor algorithms, iterate with `just test-sensors`. Add test
    cases using `SyntheticDrive` (known physics) or replayed real logs (`ReplaySensorSource`).
-5. Go through the checklist in [`CODING_GUIDELINES.md` §10](CODING_GUIDELINES.md#10-checklist-before-finishing).
+6. Go through the checklist in [`CODING_GUIDELINES.md` §10](CODING_GUIDELINES.md#10-checklist-before-finishing).
 
 ## Layout
 
@@ -137,23 +180,25 @@ RoadSense/                       App target = composition root
   Resources/Assets.xcassets      App icon, accent color
 RoadSenseTests/                  Composition-root smoke tests
 Packages/RoadSenseKit/           The app's layers, one module each
-  Sources/Domain/                Entities/ (Trip), Errors/
-  Sources/Application/           Ports/, UseCases/ (ListTrips, RecordTrip, FindSensorLog)
-  Sources/Infrastructure/        Persistence/ (FileTripRepository), Repositories/
-  Sources/Presentation/          Features/{Recording,Trips}/, Shared/, Composition/
+  Sources/Domain/                Entities/, ValueObjects/, Services/ (route, hotspot, warning logic), Errors/
+  Sources/Application/           Ports/, UseCases/ (route planning, trip recording, trip list)
+  Sources/Infrastructure/        Persistence/ (FileTripRepository), Repositories/, Services/ (MapKit)
+  Sources/Presentation/          Features/{Plan,Trips,Settings,Recording}/, Shared/, Composition/
   Tests/<Layer>Tests/            One Swift Testing target per layer
 Packages/RoadSenseSensors/       Self-contained sensor package
   Sources/SensorCore/            Readings/, Detection/ (frame estimator, detectors, pipeline), Trips/
   Sources/SensorRecording/       SensorRecorder, Ports/
-  Sources/SensorDevice/          Sensors/ (live, replay, simulated), Logging/ (JSONL sensor logs)
+  Sources/SensorDevice/          Sensors/ (live, replay, simulated sources; location services), Logging/ (JSONL sensor logs)
   Sources/DriveSimulation/       SyntheticDrive, DriveSegment, PhoneOrientation
   Tests/Sensor*Tests/            Run on the Mac (`just test-sensors`) and in the simulator
 .github/workflows/ci.yml         CI: lint, release build, tests
+.github/workflows/keep-alive.yml Pings the hosted server every 10 minutes
 mise.toml                        Tool versions (only)
 justfile                         Project commands
 .swiftformat, .swiftlint.yml     Formatter/linter config (+ architecture guard rules)
 CODING_GUIDELINES.md             Coding rules: read before writing code
 docs/SENSORS.md                  Sensor/background/event-detection design (Apple-docs based)
+diagrams/                        One folder per capstone feature: README (remaining work), D2 sources, SVGs
 ```
 
 ## Rules and gotchas

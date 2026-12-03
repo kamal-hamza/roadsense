@@ -1,0 +1,25 @@
+...@../_style
+
+direction: right
+
+app: iOS app (RoadSenseKit) {
+  pres: Presentation\nFeatures/Map\nMap + detail sheet + chart {class: new}
+  appl: Application\nHotspotMapService port\nBrowse / Detail use cases {class: new}
+  infra: Infrastructure\nHTTPHotspotMapService + DTOs {class: new}
+  dom: Domain\nHotspotPin, HotspotDetail {class: new}
+  pres -> appl
+  appl -> dom
+  infra -> appl: implements
+}
+
+server: Rust server {
+  api: "api\nGET /v1/hotspots\nGET /v1/hotspots/{id}" {class: new}
+  uc: application\nBrowseHotspots\nGetHotspotDetail {class: new}
+  repo: infrastructure\nPostGIS bbox query {class: existing}
+  api -> uc -> repo
+}
+
+db: PostgreSQL + PostGIS\nhotspots, events {class: existing}
+
+app.infra -> server.api: HTTPS JSON
+server.repo -> db

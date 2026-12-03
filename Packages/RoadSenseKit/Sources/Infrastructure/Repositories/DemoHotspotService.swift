@@ -21,17 +21,23 @@ public struct DemoHotspotService: HotspotService {
         // Very short routes get none, so "No known hotspots" can be demoed too.
         guard route.length >= 600 else { return [] }
 
-        let kinds: [HotspotKind] = [.sharpCurve, .suddenStop, .shortMerge]
+        let labels: [(HotspotKind, String)] = [
+            (.sharpCurve, "The road bends sharply here. Hard brakes from 5 drivers"),
+            (.suddenStop, "Traffic stops suddenly here. Hard brakes from 9 drivers"),
+            (.badRoad, "Bumps from 13 drivers (81% of reports)"),
+        ]
         // A few spots at fixed fractions of the route, so the same route always gets the same hotspots.
         return [0.3, 0.55, 0.8].enumerated().map { index, fraction in
             let distance = route.length * fraction
             let location = route.location(atDistance: distance)
+            let (kind, reason) = labels[index % labels.count]
             let hotspot = Hotspot(
                 id: Self.stableID(for: location.coordinate, bearing: location.bearing),
-                kind: kinds[index % kinds.count],
+                kind: kind,
                 coordinate: location.coordinate,
                 bearing: location.bearing,
                 driverCount: 5 + (index * 4),
+                reason: reason,
             )
             return RouteHotspot(hotspot: hotspot, distanceAlongRoute: distance)
         }

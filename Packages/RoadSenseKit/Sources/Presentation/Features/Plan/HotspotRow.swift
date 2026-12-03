@@ -15,7 +15,10 @@ struct HotspotRow: View {
                     if let crashes = routeHotspot.hotspot.reportedCrashes {
                         Text("^[\(crashes) crash](inflect: true) reported here")
                     }
-                    if routeHotspot.hotspot.driverCount > 0 || routeHotspot.hotspot.reportedCrashes == nil {
+                    // The reason already says how many drivers reported what.
+                    if let reason = routeHotspot.hotspot.reason {
+                        Text(reason)
+                    } else if routeHotspot.hotspot.driverCount > 0 || routeHotspot.hotspot.reportedCrashes == nil {
                         Text("Flagged by ^[\(routeHotspot.hotspot.driverCount) driver](inflect: true)")
                     }
                 }

@@ -1,0 +1,30 @@
+...@../_style
+
+shape: sequence_diagram
+
+user: Driver (parked) {class: external}
+view: HazardMapView + VM {class: new}
+uc: BrowseHotspots / GetDetail\nuse cases {class: new}
+http: HTTPHotspotMapService {class: new}
+srv: Server API {class: new}
+db: PostGIS {class: existing}
+
+user -> view: pan / zoom map
+view -> uc: hotspots(in: region) (debounced)
+uc -> http: hotspots(in: region)
+http -> srv: GET /v1/hotspots?bbox=
+srv -> db: "active hotspots && bbox"
+db -> srv: rows
+srv -> http: pins (id, kind, counts)
+http -> uc: "[HotspotPin]"
+uc -> view: pins
+view -> user: pins colored by label
+
+user -> view: tap pin
+view -> uc: detail(id)
+uc -> http: detail(id)
+http -> srv: "GET /v1/hotspots/{id}"
+srv -> http: label, reason, counts, sample g-trace
+http -> uc: HotspotDetail
+uc -> view: detail
+view -> user: sheet with label, why, chart

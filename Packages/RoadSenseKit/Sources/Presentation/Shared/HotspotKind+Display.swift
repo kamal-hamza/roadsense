@@ -7,6 +7,8 @@ extension HotspotKind {
         case .sharpCurve: "Sharp curve"
         case .shortMerge: "Short merge"
         case .suddenStop: "Sudden stops"
+        case .badRoad: "Bad road surface"
+        case .swerving: "Swerving"
         }
     }
 
@@ -15,6 +17,8 @@ extension HotspotKind {
         case .sharpCurve: "arrow.turn.up.right"
         case .shortMerge: "arrow.triangle.merge"
         case .suddenStop: "exclamationmark.octagon.fill"
+        case .badRoad: "road.lanes"
+        case .swerving: "arrow.left.arrow.right"
         }
     }
 }

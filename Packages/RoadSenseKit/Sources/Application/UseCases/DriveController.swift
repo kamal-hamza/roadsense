@@ -78,7 +78,9 @@ struct DriveController {
             switch event.kind {
             case .hardBrake: effects.append(logHardBrake(event))
             case .sharpTurn: effects += logSharpTurn(event)
-            case .hardAcceleration, .swerve, .bump: break
+            case .hardAcceleration: effects.append(logJolt(event, kind: .hardAcceleration))
+            case .swerve: effects.append(logJolt(event, kind: .swerve))
+            case .bump: effects.append(logJolt(event, kind: .bump))
             }
         }
 
@@ -228,6 +230,18 @@ struct DriveController {
             trace: trace(around: event.timestamp),
         )
         return [.log(TripLogEntry(timestamp: event.timestamp, coordinate: event.coordinate, event: .sharpTurn(record)))]
+    }
+
+    /// Logs a hard acceleration, swerve, or bump with a short GPS trace, so the backend can place it on a road.
+    private func logJolt(_ event: DrivingEvent, kind: JoltRecord.Kind) -> Effect {
+        let record = JoltRecord(
+            kind: kind,
+            course: event.course,
+            speed: event.speed,
+            peakAcceleration: event.peakAcceleration,
+            trace: trace(around: event.timestamp),
+        )
+        return .log(TripLogEntry(timestamp: event.timestamp, coordinate: event.coordinate, event: .jolt(record)))
     }
 
     /// Up to 5 fixes closest in time to `time`, so the backend can match the road and direction.

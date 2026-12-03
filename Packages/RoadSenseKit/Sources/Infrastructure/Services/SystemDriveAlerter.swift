@@ -45,6 +45,8 @@ public struct SystemDriveAlerter: DriveAlerting {
         case .sharpCurve: String(localized: "Sharp curve in \(distance)")
         case .shortMerge: String(localized: "Short merge in \(distance)")
         case .suddenStop: String(localized: "Sudden stops ahead in \(distance)")
+        case .badRoad: String(localized: "Rough road in \(distance)")
+        case .swerving: String(localized: "Obstacle reported in \(distance)")
         }
     }
 }

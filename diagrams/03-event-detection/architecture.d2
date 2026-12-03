@@ -1,0 +1,35 @@
+...@../_style
+
+direction: right
+
+motion: VehicleMotion\n(car axes) {class: existing}
+
+detectors: Detectors {
+  class: existing
+  long: Brake / accel\n(forward g)
+  turn: Sharp turn\n(sideways g + yaw)
+  swerve: Swerve\n(left then right)
+  bump: Bump\n(vertical spike)
+}
+
+gate: GPS confirmation\n+ phone-settled check {class: existing}
+
+app: App side {
+  log: Log all 5 kinds\n+ g-trace {class: new}
+  trim: Privacy trim\n(new kinds) {class: new}
+  dto: UploadDTO {class: new}
+  log -> trim -> dto
+}
+
+server: Server dto + plausibility {class: new}
+
+scoring: Labeled replay scoring\n(hits / misses / false alarms) {class: new}
+
+motion -> detectors.long
+motion -> detectors.turn
+motion -> detectors.swerve
+motion -> detectors.bump
+detectors -> gate
+gate -> app.log: DrivingEvent
+app.dto -> server
+gate -> scoring: replayed events

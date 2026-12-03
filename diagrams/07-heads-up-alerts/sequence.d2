@@ -1,0 +1,18 @@
+...@../_style
+
+shape: sequence_diagram
+
+auto: AutoTripUseCase {class: new}
+ctl: AmbientAlertController {class: new}
+nearby: NearbyHotspots\n(cache + bbox fetch) {class: new}
+engine: Lookahead cone +\nWarningPolicy {class: new}
+alert: DriveAlerting\n(speech) {class: existing}
+
+auto -> ctl: fix (position, course, speed)
+ctl -> nearby: hotspots around(position)
+nearby -> ctl: "[Hotspot]"
+ctl -> engine: ahead(fix, hotspots)
+engine -> ctl: hotspot in cone, in range, same bearing
+ctl -> ctl: not warned yet / cooldown over
+ctl -> auto: .announce(hotspot)
+auto -> alert: speak("Sharp curve ahead")

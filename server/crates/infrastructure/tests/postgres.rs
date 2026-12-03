@@ -5,6 +5,7 @@ use roadsense_application::ports::{DeviceRepository, EventRepository, HotspotRep
 use roadsense_domain::events::{Event, EventKind, PassOutcome, UsageCounters};
 use roadsense_domain::geo::{Bearing, Coordinate, Polyline};
 use roadsense_domain::hotspot::{Hotspot, HotspotKind, HotspotSource, HotspotStatus};
+use roadsense_domain::labels::VoteKind;
 use roadsense_infrastructure::osm::PostgresRoadNetwork;
 use roadsense_infrastructure::postgres::{PostgresStore, isolated_pool};
 use sqlx::Executor;
@@ -72,8 +73,21 @@ async fn hotspots_round_trip_and_are_found_near_points_and_routes() {
         store.insert(h).await.unwrap();
     }
     for _ in 0..3 {
-        store.record_vote(Uuid::new_v4(), on_route.id, now()).await.unwrap();
+        store
+            .record_vote(Uuid::new_v4(), on_route.id, VoteKind::HardBrake, now())
+            .await
+            .unwrap();
     }
+    // A second kind from a driver who already voted doesn't count them twice.
+    let repeat = Uuid::new_v4();
+    store
+        .record_vote(repeat, on_route.id, VoteKind::HardBrake, now())
+        .await
+        .unwrap();
+    store
+        .record_vote(repeat, on_route.id, VoteKind::Bump, now())
+        .await
+        .unwrap();
     let route = Polyline::new(vec![north(0.0), north(2000.0)]).unwrap();
 
     let near = store.near(north(805.0), 30.0).await.unwrap();
@@ -87,29 +101,48 @@ async fn hotspots_round_trip_and_are_found_near_points_and_routes() {
     assert!(near[0].location.distance_to(&on_route.location) < 0.01);
     assert_eq!(near[0].kind, HotspotKind::SharpCurve);
     assert_eq!(along.len(), 1, "candidates and off-route hotspots are left out");
-    assert_eq!(along[0].driver_count, 3);
+    assert_eq!(along[0].driver_count, 4);
     drop_schema(&store, &schema).await;
 }
 
 #[tokio::test]
 #[ignore = "needs PostGIS; run with `just server-test-db`"]
-async fn votes_are_one_per_driver_and_age_out() {
+async fn votes_are_one_per_driver_per_kind_and_age_out() {
     let (store, schema) = store().await;
     let h = hotspot(500.0, HotspotStatus::Candidate);
     store.insert(&h).await.unwrap();
     let driver = Uuid::new_v4();
+    let since = now() - Duration::days(365);
 
     store
-        .record_vote(driver, h.id, now() - Duration::days(400))
+        .record_vote(driver, h.id, VoteKind::HardBrake, now() - Duration::days(400))
         .await
         .unwrap();
-    let before_revote = store.distinct_drivers(h.id, now() - Duration::days(365)).await.unwrap();
-    store.record_vote(driver, h.id, now()).await.unwrap();
-    store.record_vote(driver, h.id, now()).await.unwrap();
-    let after_revote = store.distinct_drivers(h.id, now() - Duration::days(365)).await.unwrap();
+    let before_revote = store.vote_counts(h.id, since).await.unwrap();
+    store
+        .record_vote(driver, h.id, VoteKind::HardBrake, now())
+        .await
+        .unwrap();
+    store
+        .record_vote(driver, h.id, VoteKind::HardBrake, now())
+        .await
+        .unwrap();
+    store.record_vote(driver, h.id, VoteKind::Bump, now()).await.unwrap();
+    store
+        .record_vote(Uuid::new_v4(), h.id, VoteKind::Swerve, now())
+        .await
+        .unwrap();
+    let after_revote = store.vote_counts(h.id, since).await.unwrap();
 
-    assert_eq!(before_revote, 0, "a vote older than a year doesn't count");
-    assert_eq!(after_revote, 1, "voting again moves the time but stays one vote");
+    assert_eq!(before_revote.drivers, 0, "a vote older than a year doesn't count");
+    assert_eq!(
+        after_revote.drivers, 2,
+        "voting again, or for another kind, is still one driver"
+    );
+    assert_eq!(
+        (after_revote.hard_brakes, after_revote.bumps, after_revote.swerves),
+        (1, 1, 1)
+    );
     store.set_status(h.id, HotspotStatus::Active).await.unwrap();
     store.flag_for_review(h.id).await.unwrap();
     let active = store
@@ -313,7 +346,7 @@ async fn road_network_returns_only_drivable_roads_nearby() {
 
 #[tokio::test]
 #[ignore = "needs PostGIS; run with `just server-test-db`"]
-async fn curve_votes_are_one_per_driver_and_kinds_change() {
+async fn curve_votes_are_one_per_driver_and_labels_change() {
     let (store, schema) = store().await;
     let spot = hotspot(100.0, HotspotStatus::Active);
     store.insert(&spot).await.unwrap();
@@ -325,16 +358,20 @@ async fn curve_votes_are_one_per_driver_and_kinds_change() {
         .record_curve_vote(other, spot.id, now() - Duration::days(400))
         .await
         .unwrap();
-    store.set_kind(spot.id, HotspotKind::SuddenStop).await.unwrap();
-
-    let recent = store
-        .distinct_curve_drivers(spot.id, now() - Duration::days(365))
+    store
+        .set_label(spot.id, HotspotKind::BadRoad, "Bumps from 6 drivers (75% of reports)")
         .await
         .unwrap();
-    assert_eq!(recent, 1);
+
+    let recent = store.vote_counts(spot.id, now() - Duration::days(365)).await.unwrap();
+    assert_eq!(recent.sharp_turns, 1);
+    let stored = &store.near(north(100.0), 10.0).await.unwrap()[0];
+    assert_eq!(stored.kind, HotspotKind::BadRoad);
     assert_eq!(
-        store.near(north(100.0), 10.0).await.unwrap()[0].kind,
-        HotspotKind::SuddenStop
+        stored.road_shape,
+        HotspotKind::SharpCurve,
+        "the road shape stays what the map said"
     );
+    assert_eq!(stored.reason.as_deref(), Some("Bumps from 6 drivers (75% of reports)"));
     drop_schema(&store, &schema).await;
 }

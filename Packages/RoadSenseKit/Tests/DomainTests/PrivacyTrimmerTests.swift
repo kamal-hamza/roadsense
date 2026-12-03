@@ -83,6 +83,27 @@ struct PrivacyTrimmerTests {
         #expect(trimmed.trace.map(\.coordinate) == [Fixtures.point(210), Fixtures.point(240)])
     }
 
+    @Test func `keeps bumps away from the ends, minus trace fixes near the start`() throws {
+        let record = JoltRecord(
+            kind: .bump,
+            course: 0,
+            speed: 12,
+            peakAcceleration: 1.2,
+            trace: [180.0, 210, 240].map { TracePoint(coordinate: Fixtures.point($0), course: 0) },
+        )
+        let kept = TripLogEntry(timestamp: Fixtures.start, coordinate: Fixtures.point(220), event: .jolt(record))
+        let atHome = TripLogEntry(timestamp: Fixtures.start, coordinate: Fixtures.point(50), event: .jolt(record))
+
+        let events = try PrivacyTrimmer().events(from: log([kept, atHome]))
+
+        guard case let .jolt(trimmed) = try #require(events.first?.event), events.count == 1 else {
+            Issue.record("Expected one bump, got \(events)")
+            return
+        }
+        #expect(trimmed.kind == .bump)
+        #expect(trimmed.trace.map(\.coordinate) == [Fixtures.point(210), Fixtures.point(240)])
+    }
+
     @Test func `drops sharp turns that weren't near a hotspot`() throws {
         let away = SharpTurnRecord(
             peakLateralAcceleration: 0.4,

@@ -1,0 +1,27 @@
+...@../_style
+
+direction: right
+
+fix: GPS fix\nfrom SensorRecorder {class: existing}
+
+hotspots: Nearby hotspots {
+  class: new
+  cache: HotspotCache {class: existing}
+  fetch: GET /v1/hotspots?bbox=
+  fetch -> cache
+}
+
+select: Pick hotspot ahead {
+  class: new
+  cone: In cone\n(±30° of course)
+  range: In range\nmax(150 m, v × 7 s)
+  bearing: Same direction\n(±45°)
+  cone -> range -> bearing
+}
+
+dedupe: Once per pass\n+ cooldown {class: new}
+speak: SystemDriveAlerter\nspeech only, no screen {class: existing}
+
+fix -> select.cone
+hotspots.cache -> select.cone
+select.bearing -> dedupe -> speak

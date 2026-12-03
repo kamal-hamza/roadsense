@@ -1,0 +1,19 @@
+...@../_style
+
+shape: sequence_diagram
+
+proc: ProcessEvents {class: existing}
+repo: HotspotRepository {class: existing}
+roads: RoadNetwork {class: existing}
+traffic: TrafficExposure {class: new}
+labeler: HazardLabeler {class: new}
+
+proc -> repo: add vote(kind)
+repo -> proc: per-kind counts
+proc -> roads: road shape near hotspot
+roads -> proc: bend radius, ramp nearby
+proc -> traffic: estimated passes(way)
+traffic -> proc: daily volume
+proc -> labeler: label(mix, shape, exposure)
+labeler -> proc: kind + reason + rate
+proc -> repo: save label + reason

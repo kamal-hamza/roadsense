@@ -9,6 +9,7 @@ use roadsense_application::ports::{DeviceRepository, EventRepository, HealthChec
 use roadsense_domain::events::{Event, EventKind, PassOutcome, UsageCounters};
 use roadsense_domain::geo::{Coordinate, Polyline};
 use roadsense_domain::hotspot::{CountedHotspot, Hotspot, HotspotKind, HotspotStatus};
+use roadsense_domain::labels::{VoteCounts, VoteKind};
 use roadsense_domain::metrics::PassCounts;
 use uuid::Uuid;
 
@@ -17,7 +18,7 @@ struct State {
     devices: HashSet<Uuid>,
     activity: HashMap<Uuid, HashSet<NaiveDate>>,
     hotspots: Vec<Hotspot>,
-    votes: HashMap<(Uuid, Uuid), DateTime<Utc>>,
+    votes: HashMap<(Uuid, Uuid, VoteKind), DateTime<Utc>>,
     curve_votes: HashMap<(Uuid, Uuid), DateTime<Utc>>,
     received: HashSet<Uuid>,
     events: Vec<(Uuid, Event)>,
@@ -25,13 +26,23 @@ struct State {
 }
 
 impl State {
+    /// Different devices that voted on `hotspot` since `since`, whatever the kind.
     fn drivers(&self, hotspot: Uuid, since: DateTime<Utc>) -> u32 {
-        let count = self
+        let devices: HashSet<Uuid> = self
             .votes
             .iter()
-            .filter(|((_, id), at)| *id == hotspot && **at >= since)
-            .count();
-        u32::try_from(count).unwrap_or(u32::MAX)
+            .filter(|((_, id, _), at)| *id == hotspot && **at >= since)
+            .map(|((device, _, _), _)| *device)
+            .collect();
+        count(devices.into_iter())
+    }
+
+    fn votes_of(&self, hotspot: Uuid, kind: VoteKind, since: DateTime<Utc>) -> u32 {
+        count(
+            self.votes
+                .iter()
+                .filter(|((_, id, vote), at)| *id == hotspot && *vote == kind && **at >= since),
+        )
     }
 
     fn counted(&self, hotspot: &Hotspot, since: DateTime<Utc>) -> CountedHotspot {
@@ -109,13 +120,30 @@ impl HotspotRepository for MemoryStore {
         Ok(())
     }
 
-    async fn record_vote(&self, device: Uuid, hotspot: Uuid, at: DateTime<Utc>) -> StoreResult<()> {
-        self.state().votes.insert((device, hotspot), at);
+    async fn record_vote(&self, device: Uuid, hotspot: Uuid, kind: VoteKind, at: DateTime<Utc>) -> StoreResult<()> {
+        let mut state = self.state();
+        let latest = state
+            .votes
+            .get(&(device, hotspot, kind))
+            .map_or(at, |&earlier| earlier.max(at));
+        state.votes.insert((device, hotspot, kind), latest);
         Ok(())
     }
 
-    async fn distinct_drivers(&self, hotspot: Uuid, since: DateTime<Utc>) -> StoreResult<u32> {
-        Ok(self.state().drivers(hotspot, since))
+    async fn vote_counts(&self, hotspot: Uuid, since: DateTime<Utc>) -> StoreResult<VoteCounts> {
+        let state = self.state();
+        let sharp_turns = state
+            .curve_votes
+            .iter()
+            .filter(|((_, id), at)| *id == hotspot && **at >= since);
+        Ok(VoteCounts {
+            drivers: state.drivers(hotspot, since),
+            hard_brakes: state.votes_of(hotspot, VoteKind::HardBrake, since),
+            hard_accelerations: state.votes_of(hotspot, VoteKind::HardAcceleration, since),
+            swerves: state.votes_of(hotspot, VoteKind::Swerve, since),
+            bumps: state.votes_of(hotspot, VoteKind::Bump, since),
+            sharp_turns: count(sharp_turns),
+        })
     }
 
     async fn set_status(&self, hotspot: Uuid, status: HotspotStatus) -> StoreResult<()> {
@@ -127,12 +155,15 @@ impl HotspotRepository for MemoryStore {
         Ok(())
     }
 
-    async fn set_kind(&self, hotspot: Uuid, kind: HotspotKind) -> StoreResult<()> {
+    async fn set_label(&self, hotspot: Uuid, kind: HotspotKind, reason: &str) -> StoreResult<()> {
         self.state()
             .hotspots
             .iter_mut()
             .filter(|h| h.id == hotspot)
-            .for_each(|h| h.kind = kind);
+            .for_each(|h| {
+                h.kind = kind;
+                h.reason = Some(reason.to_owned());
+            });
         Ok(())
     }
 
@@ -144,16 +175,6 @@ impl HotspotRepository for MemoryStore {
             .map_or(at, |&earlier| earlier.max(at));
         state.curve_votes.insert((device, hotspot), latest);
         Ok(())
-    }
-
-    async fn distinct_curve_drivers(&self, hotspot: Uuid, since: DateTime<Utc>) -> StoreResult<u32> {
-        let count = self
-            .state()
-            .curve_votes
-            .iter()
-            .filter(|((_, id), at)| *id == hotspot && **at >= since)
-            .count();
-        Ok(u32::try_from(count).unwrap_or(u32::MAX))
     }
 
     async fn active_with_driver_counts(&self, since: DateTime<Utc>) -> StoreResult<Vec<CountedHotspot>> {
@@ -184,7 +205,7 @@ impl HotspotRepository for MemoryStore {
             .map(|h| h.id)
             .collect();
         state.hotspots.retain(|h| !old.contains(&h.id));
-        state.votes.retain(|(_, hotspot), _| !old.contains(hotspot));
+        state.votes.retain(|(_, hotspot, _), _| !old.contains(hotspot));
         state.curve_votes.retain(|(_, hotspot), _| !old.contains(hotspot));
         state.hotspots.extend_from_slice(hotspots);
         Ok(())

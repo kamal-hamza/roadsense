@@ -5,12 +5,16 @@ use uuid::Uuid;
 
 use crate::geo::{Bearing, Coordinate};
 
-/// What makes a hotspot dangerous, decided from the road shape around it.
+/// What makes a hotspot dangerous: from the road shape around it, or from what drivers report there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HotspotKind {
     SharpCurve,
     ShortMerge,
     SuddenStop,
+    /// Mostly bumps: potholes, broken pavement, rail crossings.
+    BadRoad,
+    /// Mostly swerves: something in the road drivers steer around.
+    Swerving,
 }
 
 /// Candidates collect votes but are never shown to drivers; active ones are.
@@ -40,7 +44,12 @@ impl HotspotSource {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hotspot {
     pub id: Uuid,
+    /// The label shown to drivers. Starts as the road shape; the mix of reports can change it.
     pub kind: HotspotKind,
+    /// What the map says the road does here (curve, merge, or neither), fixed when the hotspot is created.
+    pub road_shape: HotspotKind,
+    /// Why it has its label, e.g. "Bumps from 6 drivers (75% of reports)". `None` until drivers vote on it.
+    pub reason: Option<String>,
     pub status: HotspotStatus,
     pub location: Coordinate,
     /// The direction of travel it applies to; the same spot can be harmless the other way.
@@ -52,11 +61,13 @@ pub struct Hotspot {
 }
 
 impl Hotspot {
-    /// A new candidate hotspot at a hard brake.
+    /// A new candidate hotspot at a reported event, labeled by the road shape `kind` until votes say otherwise.
     pub fn candidate(location: Coordinate, bearing: Bearing, kind: HotspotKind, now: DateTime<Utc>) -> Self {
         Self {
             id: Uuid::new_v4(),
             kind,
+            road_shape: kind,
+            reason: None,
             status: HotspotStatus::Candidate,
             location,
             bearing,

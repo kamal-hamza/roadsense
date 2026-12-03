@@ -10,6 +10,7 @@ use roadsense_application::ports::{
 use roadsense_domain::events::{Event, EventKind, UsageCounters};
 use roadsense_domain::geo::{Bearing, Coordinate, Polyline};
 use roadsense_domain::hotspot::{CountedHotspot, Hotspot, HotspotKind, HotspotStatus};
+use roadsense_domain::labels::{VoteCounts, VoteKind};
 use roadsense_domain::metrics::PassCounts;
 use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
 use sqlx::{Executor, Row};
@@ -17,6 +18,7 @@ use uuid::Uuid;
 
 use crate::codes::{
     event_code, kind_code, kind_from_code, outcome_code, source_code, source_from_code, status_code, status_from_code,
+    vote_kind_code,
 };
 
 /// Embedded migrations from server/migrations.
@@ -25,7 +27,7 @@ static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
 /// Columns selected for every hotspot query, in the order `hotspot_from_row` reads them.
 const HOTSPOT_COLUMNS: &str = "h.id, h.kind, h.status, ST_Y(h.location::geometry) AS latitude, \
     ST_X(h.location::geometry) AS longitude, h.bearing, h.created_at, h.flagged_for_review, h.source, \
-    h.reported_crashes";
+    h.reported_crashes, h.road_shape, h.reason";
 
 /// The PostGIS-backed store; implements every storage port.
 #[derive(Clone)]
@@ -62,6 +64,8 @@ fn hotspot_from_row(row: &PgRow) -> StoreResult<Hotspot> {
     Ok(Hotspot {
         id: row.try_get("id").map_err(read)?,
         kind: kind_from_code(row.try_get("kind").map_err(read)?),
+        road_shape: kind_from_code(row.try_get("road_shape").map_err(read)?),
+        reason: row.try_get("reason").map_err(read)?,
         status: status_from_code(row.try_get("status").map_err(read)?),
         location: Coordinate::new(
             row.try_get("latitude").map_err(read)?,
@@ -153,7 +157,7 @@ impl HotspotRepository for PostgresStore {
     ) -> StoreResult<Vec<CountedHotspot>> {
         let sql = format!(
             "SELECT {HOTSPOT_COLUMNS}, \
-                (SELECT count(*) FROM votes v WHERE v.hotspot_id = h.id AND v.voted_at >= $3) AS drivers \
+                (SELECT count(DISTINCT v.device_id) FROM votes v WHERE v.hotspot_id = h.id AND v.voted_at >= $3) AS drivers \
              FROM hotspots h \
              WHERE h.status = 'active' AND ST_DWithin(h.location, ST_GeogFromText($1), $2)"
         );
@@ -185,7 +189,8 @@ impl HotspotRepository for PostgresStore {
     async fn insert(&self, hotspot: &Hotspot) -> StoreResult<()> {
         sqlx::query(
             "INSERT INTO hotspots (id, kind, status, location, bearing, created_at, flagged_for_review, source, \
-             reported_crashes) VALUES ($1, $2, $3, ST_SetSRID(ST_MakePoint($4, $5), 4326)::geography, $6, $7, $8, $9, $10)",
+             reported_crashes, road_shape, reason) \
+             VALUES ($1, $2, $3, ST_SetSRID(ST_MakePoint($4, $5), 4326)::geography, $6, $7, $8, $9, $10, $11, $12)",
         )
         .bind(hotspot.id)
         .bind(kind_code(hotspot.kind))
@@ -197,20 +202,23 @@ impl HotspotRepository for PostgresStore {
         .bind(hotspot.flagged_for_review)
         .bind(source_code(hotspot.source).0)
         .bind(source_code(hotspot.source).1)
+        .bind(kind_code(hotspot.road_shape))
+        .bind(hotspot.reason.as_deref())
         .execute(&self.pool)
         .await
         .map_err(to_store_error)?;
         Ok(())
     }
 
-    async fn record_vote(&self, device: Uuid, hotspot: Uuid, at: DateTime<Utc>) -> StoreResult<()> {
-        // One vote per driver: a repeat just moves the time forward.
+    async fn record_vote(&self, device: Uuid, hotspot: Uuid, kind: VoteKind, at: DateTime<Utc>) -> StoreResult<()> {
+        // One vote per driver per kind: a repeat just moves the time forward.
         sqlx::query(
-            "INSERT INTO votes (device_id, hotspot_id, voted_at) VALUES ($1, $2, $3) \
-             ON CONFLICT (device_id, hotspot_id) DO UPDATE SET voted_at = GREATEST(votes.voted_at, EXCLUDED.voted_at)",
+            "INSERT INTO votes (device_id, hotspot_id, kind, voted_at) VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (device_id, hotspot_id, kind) DO UPDATE SET voted_at = GREATEST(votes.voted_at, EXCLUDED.voted_at)",
         )
         .bind(device)
         .bind(hotspot)
+        .bind(vote_kind_code(kind))
         .bind(at)
         .execute(&self.pool)
         .await
@@ -218,14 +226,30 @@ impl HotspotRepository for PostgresStore {
         Ok(())
     }
 
-    async fn distinct_drivers(&self, hotspot: Uuid, since: DateTime<Utc>) -> StoreResult<u32> {
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM votes WHERE hotspot_id = $1 AND voted_at >= $2")
-            .bind(hotspot)
-            .bind(since)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(to_store_error)?;
-        Ok(to_u32(count))
+    async fn vote_counts(&self, hotspot: Uuid, since: DateTime<Utc>) -> StoreResult<VoteCounts> {
+        let row = sqlx::query(
+            "SELECT count(DISTINCT device_id) AS drivers, \
+                count(*) FILTER (WHERE kind = 'hard_brake') AS hard_brakes, \
+                count(*) FILTER (WHERE kind = 'hard_acceleration') AS hard_accelerations, \
+                count(*) FILTER (WHERE kind = 'swerve') AS swerves, \
+                count(*) FILTER (WHERE kind = 'bump') AS bumps, \
+                (SELECT count(*) FROM curve_votes c WHERE c.hotspot_id = $1 AND c.voted_at >= $2) AS sharp_turns \
+             FROM votes WHERE hotspot_id = $1 AND voted_at >= $2",
+        )
+        .bind(hotspot)
+        .bind(since)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(to_store_error)?;
+        let get = |column: &str| row.try_get::<i64, _>(column).map(to_u32).map_err(to_store_error);
+        Ok(VoteCounts {
+            drivers: get("drivers")?,
+            hard_brakes: get("hard_brakes")?,
+            hard_accelerations: get("hard_accelerations")?,
+            swerves: get("swerves")?,
+            bumps: get("bumps")?,
+            sharp_turns: get("sharp_turns")?,
+        })
     }
 
     async fn set_status(&self, hotspot: Uuid, status: HotspotStatus) -> StoreResult<()> {
@@ -238,10 +262,11 @@ impl HotspotRepository for PostgresStore {
         Ok(())
     }
 
-    async fn set_kind(&self, hotspot: Uuid, kind: HotspotKind) -> StoreResult<()> {
-        sqlx::query("UPDATE hotspots SET kind = $2 WHERE id = $1")
+    async fn set_label(&self, hotspot: Uuid, kind: HotspotKind, reason: &str) -> StoreResult<()> {
+        sqlx::query("UPDATE hotspots SET kind = $2, reason = $3 WHERE id = $1")
             .bind(hotspot)
             .bind(kind_code(kind))
+            .bind(reason)
             .execute(&self.pool)
             .await
             .map_err(to_store_error)?;
@@ -262,21 +287,10 @@ impl HotspotRepository for PostgresStore {
         Ok(())
     }
 
-    async fn distinct_curve_drivers(&self, hotspot: Uuid, since: DateTime<Utc>) -> StoreResult<u32> {
-        let count: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM curve_votes WHERE hotspot_id = $1 AND voted_at >= $2")
-                .bind(hotspot)
-                .bind(since)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(to_store_error)?;
-        Ok(to_u32(count))
-    }
-
     async fn active_with_driver_counts(&self, since: DateTime<Utc>) -> StoreResult<Vec<CountedHotspot>> {
         let sql = format!(
             "SELECT {HOTSPOT_COLUMNS}, \
-                (SELECT count(*) FROM votes v WHERE v.hotspot_id = h.id AND v.voted_at >= $1) AS drivers \
+                (SELECT count(DISTINCT v.device_id) FROM votes v WHERE v.hotspot_id = h.id AND v.voted_at >= $1) AS drivers \
              FROM hotspots h WHERE h.status = 'active'"
         );
         let rows = sqlx::query(&sql)
@@ -307,9 +321,9 @@ impl HotspotRepository for PostgresStore {
         let column = |pick: fn(&Hotspot) -> String| hotspots.iter().map(pick).collect::<Vec<_>>();
         sqlx::query(
             "INSERT INTO hotspots (id, kind, status, location, bearing, created_at, flagged_for_review, source, \
-             reported_crashes) \
+             reported_crashes, road_shape) \
              SELECT id, kind, status, ST_SetSRID(ST_MakePoint(longitude, latitude), 4326)::geography, bearing, \
-                    created_at, false, source, reported_crashes \
+                    created_at, false, source, reported_crashes, kind \
              FROM UNNEST($1::uuid[], $2::text[], $3::text[], $4::float8[], $5::float8[], $6::float8[], \
                          $7::timestamptz[], $8::text[], $9::int4[]) \
                   AS h(id, kind, status, latitude, longitude, bearing, created_at, source, reported_crashes)",
